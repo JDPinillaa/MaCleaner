@@ -39,6 +39,8 @@ The approved scope preserves the read-only product behavior and existing CLI con
 
 ## Log
 
+- L0 — Prior user-approved extension scope: "Listo, ahora tambien me gustaria que ademas de los directorios que muestra como candidatos, muestre las extensiones de archivos que contienen".
+- L0.1 — PR #2 (`b3d128a`) implemented that extension output and was merged into `dev` before this reliability work; S1-S4 do not remove or reauthorize it.
 - L1 — User request: "Listo, merge hecho, cual verias tu como el siguiente paso logico?"
 - L2 — Approved proposal context: create `fix/activity-metadata-reliability` toward `dev`; address S1-S4, then full verification. No deletion/cleanup feature and no release are included.
 - L3 — User authorization: "Listo, llevemoslo a cabo"
