@@ -34,8 +34,8 @@ The approved scope preserves the read-only product behavior and existing CLI con
 ## Tasks
 
 - T1 — S1-S3 — bounded worker: implement activity reliability and focused tests, test-first — commit: `91fabc0`
-- T2 — S4 — parent inline: deterministic unreadable paths and summary allocation cleanup with tests — commit: pending
-- T3 — S1-S4 — parent: full verification, native assessment/review as routed, and final work-unit evidence — commit: n/a
+- T2 — S4 — parent inline: deterministic unreadable paths and summary allocation cleanup with tests — commit: `3eea598`
+- T3 — S1-S4 — parent: full verification, native assessment/review as routed, and final work-unit evidence — commit: n/a (verification; closure recorded in the final docs commit)
 
 ## Log
 
@@ -43,3 +43,5 @@ The approved scope preserves the read-only product behavior and existing CLI con
 - L2 — Approved proposal context: create `fix/activity-metadata-reliability` toward `dev`; address S1-S4, then full verification. No deletion/cleanup feature and no release are included.
 - L3 — User authorization: "Listo, llevemoslo a cabo"
 - L4 — T1 evidence: parent observed 22/22 tests passing and committed `91fabc0`. The cohesive implementation/tests/spec slice is 490 diff lines (457 insertions, 33 deletions); it remains one work unit rather than splitting behavior from its tests.
+- L5 — T2 evidence: parent observed 23/23 tests passing and committed `3eea598` (51 insertions, 4 deletions). Native assessment: medium risk, review not due.
+- L6 — T3 final evidence: S1-S4 verified by 23/23 tests, successful CLI help rendering, and clean diff checks. Full committed range versus `origin/dev`: medium risk, review not due. No push or PR was authorized in this request.
