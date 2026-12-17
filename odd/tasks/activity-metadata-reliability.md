@@ -1,0 +1,44 @@
+# Activity metadata reliability
+
+Harden Spotlight/activity metadata behavior and deterministic reporting on `fix/activity-metadata-reliability`, based on `dev`.
+The approved scope preserves the read-only product behavior and existing CLI contracts except for the corrections below.
+
+## Specs
+
+### S1 — Current filesystem modification date
+
+> **Evitar falsas fechas de apertura por Spotlight desactualizado.**
+> Comparar la fecha de última apertura con la fecha de modificación actual del archivo, no únicamente con la almacenada en el índice de Spotlight.
+
+### S2 — CLI activity-read failure behavior
+
+> **Probar el comportamiento completo ante errores de metadatos.**
+> Verificar a través del CLI que el archivo afectado:
+> - desaparece de los candidatos;
+> - no incrementa los protegidos;
+> - genera una advertencia;
+> - produce salida 1;
+> - no oculta los demás resultados.
+
+### S3 — Deterministic Spotlight test seam
+
+> **Introducir una seam de prueba para Spotlight.**
+> Inyectar el lector de metadatos en `MaCleanerCore` para simular fechas conocidas, errores y `used == modified`, sin depender del estado real de Spotlight ni agregar hooks de testing al comando público.
+
+### S4 — Associated deterministic cleanups
+
+> **Dejar dos correcciones pequeñas asociadas:**
+> - ordenar y deduplicar las rutas ilegibles;
+> - eliminar la asignación innecesaria de `files` en el modo detallado.
+
+## Tasks
+
+- T1 — S1-S3 — bounded worker: implement activity reliability and focused tests, test-first — commit: pending
+- T2 — S4 — parent inline: deterministic unreadable paths and summary allocation cleanup with tests — commit: pending
+- T3 — S1-S4 — parent: full verification, native assessment/review as routed, and final work-unit evidence — commit: n/a
+
+## Log
+
+- L1 — User request: "Listo, merge hecho, cual verias tu como el siguiente paso logico?"
+- L2 — Approved proposal context: create `fix/activity-metadata-reliability` toward `dev`; address S1-S4, then full verification. No deletion/cleanup feature and no release are included.
+- L3 — User authorization: "Listo, llevemoslo a cabo"
