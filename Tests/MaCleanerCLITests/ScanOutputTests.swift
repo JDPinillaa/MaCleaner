@@ -2,11 +2,11 @@ import Darwin
 import Foundation
 import Testing
 
-@Test func scanSummarizesBytesAndRanksOnlyTheLargestFolders() throws {
+@Test func scanSummarizesBytesRanksFoldersAndListsTheirExtensions() throws {
     try withCacheFixture { caches, run in
         let files = [
-            ("Studio/first.cache", 8), ("Studio/Sub/second.cache", 5), ("Browser/a.cache", 7),
-            ("Mail/a.cache", 5), ("Photos/a.cache", 4), ("Maps/a.cache", 3),
+            ("Studio/first.cache", 8), ("Studio/Sub/second.LOG", 5), ("Browser/a.cache", 7),
+            ("Mail/a.cache", 5), ("Photos/a.cache", 4), ("Maps/a", 3),
             ("Misc/a.cache", 2), ("loose.cache", 1),
         ]
         for (path, bytes) in files { try makeFile(in: caches, path: path, bytes: bytes) }
@@ -20,13 +20,29 @@ import Testing
         #expect(result.output.contains("Unreadable paths: 0\n"))
         let ranked = result.output.split(separator: "\n").filter { $0.hasPrefix("  ") }.map(String.init)
         #expect(ranked == [
-            "  \"Studio\": \(size(13))", "  \"Browser\": \(size(7))", "  \"Mail\": \(size(5))",
-            "  \"Photos\": \(size(4))", "  \"Maps\": \(size(3))",
+            "  \"Studio\": \(size(13)); extensions: .cache, .log",
+            "  \"Browser\": \(size(7)); extensions: .cache",
+            "  \"Mail\": \(size(5)); extensions: .cache",
+            "  \"Photos\": \(size(4)); extensions: .cache",
+            "  \"Maps\": \(size(3)); extensions: (no extension)",
         ])
-        #expect(!result.output.contains(".cache"))
+        #expect(!result.output.contains("first.cache"))
         for (path, bytes) in files {
             #expect(try Data(contentsOf: caches.appending(path: path)) == Data(repeating: 1, count: bytes))
         }
+    }
+}
+
+@Test func summaryListsExtensionsForFilesDirectlyInTheCacheDirectory() throws {
+    try withCacheFixture { caches, run in
+        try makeFile(in: caches, path: "plain", bytes: 1)
+        try makeFile(in: caches, path: "second.CACHE", bytes: 2)
+
+        let result = try run(["scan"])
+
+        #expect(result.status == 0)
+        #expect(result.error.isEmpty)
+        #expect(result.output.contains("  (files directly in the cache directory): \(size(3)); extensions: (no extension), .cache\n"))
     }
 }
 
@@ -67,7 +83,7 @@ import Testing
         #expect(summary.error.isEmpty)
         #expect(summary.output.contains("Cache candidates: 1\n"))
         #expect(summary.output.contains("Total logical size: \(size(3))\n"))
-        #expect(summary.output.contains("  \"Older\": \(size(3))\n"))
+        #expect(summary.output.contains("  \"Older\": \(size(3)); extensions: .cache\n"))
         #expect(!summary.output.contains("Recent"))
         #expect(summary.output.contains("Protected by activity filter: 1\n"))
         #expect(details.status == 0)
@@ -115,7 +131,7 @@ import Testing
         #expect(summary.output.contains("Cache candidates: 2\n"))
         #expect(summary.output.contains("Total logical size: \(size(6))\n"))
         #expect(summary.output.contains("Unreadable paths: 0\n"))
-        #expect(summary.output.contains("  \"JetBrains\": \(size(3))\n"))
+        #expect(summary.output.contains("  \"JetBrains\": \(size(3)); extensions: .cache\n"))
         #expect(!summary.output.contains("  \"Homebrew\":"))
         #expect(details.status == 0)
         #expect(details.error.isEmpty)
