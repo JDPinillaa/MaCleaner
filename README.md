@@ -10,7 +10,7 @@ Requires macOS 26 or later and Swift 6.2 or later to build from source.
 swift run macleaner scan
 ```
 
-The summary reports the candidate count, total logical size, up to five largest top-level cache folders, and the number of unreadable paths. Files directly in the cache directory count as a separate group. Sizes do not estimate how much disk space a cleanup would free.
+The summary reports the candidate count, total logical size, up to five largest top-level cache folders, and the number of unreadable paths. Each folder row lists the extensions of its candidate files, aggregated recursively, lowercased, and sorted; files without an extension appear as `(no extension)`. Files directly in the cache directory count as a separate group with the same extension reporting. Activity filtering also filters these extension lists. Sizes do not estimate how much disk space a cleanup would free.
 
 MaCleaner skips `~/Library/Caches/Homebrew` in every scan and does not include it in the counts or sizes. Other cache folders, including JetBrains, remain in scope.
 

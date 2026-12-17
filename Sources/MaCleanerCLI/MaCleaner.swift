@@ -14,7 +14,7 @@ struct MaCleaner: ParsableCommand {
 struct Scan: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Summarize user cache files without changing them.",
-        discussion: "The top-level Homebrew cache is excluded in every scan. Files whose requested activity metadata cannot be read are reported as unreadable and excluded from candidates."
+        discussion: "The top-level Homebrew cache is excluded in every scan. Summary folder rows include sorted, lowercased file extensions. Files whose requested activity metadata cannot be read are reported as unreadable and excluded from candidates."
     )
 
     @Flag(help: "Show candidate paths, sizes, activity dates, and unreadable paths.")
@@ -91,6 +91,7 @@ struct Scan: ParsableCommand {
         let prefixes = [canonicalPath ?? cachePath, cachePath].map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         var total: UInt128 = 0
         var folderSizes: [String?: UInt128] = [:]
+        var folderExtensions: [String?: Set<String>] = [:]
 
         for file in files {
             let bytes = UInt128(file.byteCount)
@@ -100,6 +101,9 @@ struct Scan: ParsableCommand {
             let parts = path.dropFirst(prefix.count).split(separator: "/", maxSplits: 1)
             let folder = parts.count > 1 ? String(parts[0]) : nil
             folderSizes[folder, default: 0] += bytes
+            let pathExtension = file.url.pathExtension
+            let extensionLabel = pathExtension.isEmpty ? "(no extension)" : ".\(pathExtension.lowercased())"
+            folderExtensions[folder, default: []].insert(extensionLabel)
         }
 
         print("Cache candidates: \(files.count.formatted())")
@@ -113,7 +117,8 @@ struct Scan: ParsableCommand {
             }.prefix(5)
             for (folder, bytes) in largest {
                 let label = folder.map { String(reflecting: $0) } ?? "(files directly in the cache directory)"
-                print("  \(label): \(formattedSize(bytes))")
+                let extensions = (folderExtensions[folder] ?? []).sorted().joined(separator: ", ")
+                print("  \(label): \(formattedSize(bytes)); extensions: \(extensions)")
             }
         }
     }
