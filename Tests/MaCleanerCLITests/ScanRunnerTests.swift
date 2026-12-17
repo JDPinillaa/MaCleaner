@@ -1,5 +1,5 @@
 import Foundation
-import MaCleanerCore
+@testable import MaCleanerCore
 import Testing
 @testable import MaCleanerCLI
 
@@ -131,6 +131,28 @@ private struct RunnerResult {
     #expect(result.output.contains("Total logical size: \(size(8))\n"))
     #expect(result.output.contains("Unreadable paths: 0\n"))
     #expect(!result.output.contains("Protected by activity filter:"))
+}
+
+@Test func unreadablePathsAreSortedAndDeduplicatedInDetailedWarnings() throws {
+    let first = URL(filePath: "/cache/A.cache")
+    let second = URL(filePath: "/cache/Z.cache")
+    var output = ""
+    var warning = ""
+    let runner = ScanRunner(
+        directory: URL(filePath: "/cache", directoryHint: .isDirectory),
+        details: true,
+        protectRecent: nil,
+        metadataReader: .system,
+        writeOutput: { output += $0 + "\n" },
+        writeWarning: { warning += $0 + "\n" },
+        scan: { _ in CacheScan(files: [], unreadable: [second, first, second]) }
+    )
+
+    let status = try runner.run()
+
+    #expect(status == 1)
+    #expect(output == "Cache candidates: 0\n")
+    #expect(warning == "Warning: could not inspect \"/cache/A.cache\".\nWarning: could not inspect \"/cache/Z.cache\".\n")
 }
 
 private struct Fixture {

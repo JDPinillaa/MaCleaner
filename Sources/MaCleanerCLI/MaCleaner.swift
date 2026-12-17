@@ -60,10 +60,31 @@ struct ScanRunner {
     let metadataReader: SpotlightMetadataReader
     let writeOutput: (String) -> Void
     let writeWarning: (String) -> Void
+    let scan: (URL) throws -> CacheScan
+
+    init(
+        directory: URL,
+        details: Bool,
+        protectRecent: Int?,
+        metadataReader: SpotlightMetadataReader,
+        writeOutput: @escaping (String) -> Void,
+        writeWarning: @escaping (String) -> Void,
+        scan: @escaping (URL) throws -> CacheScan = { directory in
+            try CacheScanner().scan(in: directory, excludingTopLevelDirectories: ["Homebrew"])
+        }
+    ) {
+        self.directory = directory
+        self.details = details
+        self.protectRecent = protectRecent
+        self.metadataReader = metadataReader
+        self.writeOutput = writeOutput
+        self.writeWarning = writeWarning
+        self.scan = scan
+    }
 
     func run() throws -> Int32 {
         let cutoff = protectRecent.map { Date.now.addingTimeInterval(-Double($0) * 86_400) }
-        let result = try CacheScanner().scan(in: directory, excludingTopLevelDirectories: ["Homebrew"])
+        let result = try scan(directory)
         var unreadable = result.unreadable
         var entries = [(CacheFile, CacheActivity)]()
         var protectedCount = 0
@@ -84,10 +105,13 @@ struct ScanRunner {
                 }
             }
         }
-        let files = details || cutoff != nil ? entries.map { $0.0 } : result.files
+        unreadable = Array(Set(unreadable)).sorted {
+            $0.path(percentEncoded: false) < $1.path(percentEncoded: false)
+        }
         if details {
             printDetails(entries)
         } else {
+            let files = cutoff != nil ? entries.map { $0.0 } : result.files
             printSummary(files, unreadableCount: unreadable.count)
         }
         if cutoff != nil {

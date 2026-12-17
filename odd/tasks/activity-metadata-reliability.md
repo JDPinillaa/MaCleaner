@@ -33,7 +33,7 @@ The approved scope preserves the read-only product behavior and existing CLI con
 
 ## Tasks
 
-- T1 — S1-S3 — bounded worker: implement activity reliability and focused tests, test-first — commit: pending
+- T1 — S1-S3 — bounded worker: implement activity reliability and focused tests, test-first — commit: `91fabc0`
 - T2 — S4 — parent inline: deterministic unreadable paths and summary allocation cleanup with tests — commit: pending
 - T3 — S1-S4 — parent: full verification, native assessment/review as routed, and final work-unit evidence — commit: n/a
 
@@ -42,3 +42,4 @@ The approved scope preserves the read-only product behavior and existing CLI con
 - L1 — User request: "Listo, merge hecho, cual verias tu como el siguiente paso logico?"
 - L2 — Approved proposal context: create `fix/activity-metadata-reliability` toward `dev`; address S1-S4, then full verification. No deletion/cleanup feature and no release are included.
 - L3 — User authorization: "Listo, llevemoslo a cabo"
+- L4 — T1 evidence: parent observed 22/22 tests passing and committed `91fabc0`. The cohesive implementation/tests/spec slice is 490 diff lines (457 insertions, 33 deletions); it remains one work unit rather than splitting behavior from its tests.
