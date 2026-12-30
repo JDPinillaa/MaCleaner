@@ -10,16 +10,17 @@ struct TrashConfirmation: Identifiable, Equatable {
     let folderDisplayName: String?
 
     var title: String {
+        let singular = candidates.count == 1
         if let folderDisplayName {
-            "Move \(candidates.count) candidate file\(candidates.count == 1 ? "" : "s") from \(folderDisplayName) to Trash?"
+            return "¿Mover \(candidates.count) archivo\(singular ? "" : "s") candidato\(singular ? "" : "s") de \(folderDisplayName) a la Papelera?"
         } else {
-            "Move \(candidates.count) selected file\(candidates.count == 1 ? "" : "s") to Trash?"
+            return "¿Mover \(candidates.count) archivo\(singular ? "" : "s") seleccionado\(singular ? "" : "s") a la Papelera?"
         }
     }
 
     var message: String {
         let sizeText = CacheAnalyzer.formatByteCount(totalBytes)
-        return "\(sizeText) will be moved to macOS Trash. Protected recent files and excluded folders such as Homebrew are never touched, and trashed items can be restored from Trash."
+        return "Se moverán \(sizeText) a la Papelera de macOS. Los archivos recientes protegidos y las carpetas excluidas como Homebrew nunca se modifican, y los elementos movidos pueden restaurarse desde la Papelera."
     }
 }
 
@@ -151,7 +152,7 @@ final class CacheCleanerViewModel {
     }
 
     func displayName(for folder: CacheFolderGroup) -> String {
-        folder.folderName ?? "Files directly in Caches"
+        folder.folderName ?? "Archivos directamente en Caches"
     }
 
     func activity(for candidate: CacheCandidate) -> CacheActivity? {

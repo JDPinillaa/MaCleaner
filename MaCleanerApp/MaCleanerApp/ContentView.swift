@@ -21,6 +21,27 @@ private enum DisplayFormatters {
         guard bytes != 0 else { return "0 B" }
         return byteCount.string(fromByteCount: Int64(bytes))
     }
+
+    static func displayExtension(_ extensionLabel: String) -> String {
+        extensionLabel == "(no extension)" ? "(sin extensión)" : extensionLabel
+    }
+
+    static func failureReasonText(_ reason: CacheTrashFailureReason) -> String {
+        switch reason {
+        case .outsideCacheDirectory:
+            "El archivo está fuera del directorio de caché."
+        case .symbolicLink:
+            "Los enlaces simbólicos nunca se mueven a la Papelera."
+        case .notRegularFile:
+            "Solo se pueden mover archivos regulares a la Papelera."
+        case .excludedDirectory(let folder):
+            "Los archivos dentro de la carpeta excluida \(String(reflecting: folder)) no se pueden mover a la Papelera."
+        case .unreadableMetadata(let message):
+            "No se pudieron verificar los metadatos del archivo: \(message)"
+        case .trashOperationFailed(let message):
+            "No se pudo mover el archivo a la Papelera: \(message)"
+        }
+    }
 }
 
 struct ContentView: View {
@@ -44,10 +65,10 @@ struct ContentView: View {
             ),
             presenting: viewModel.pendingTrashConfirmation
         ) { confirmation in
-            Button("Cancel", role: .cancel) {
+            Button("Cancelar", role: .cancel) {
                 viewModel.pendingTrashConfirmation = nil
             }
-            Button("Move to Trash", role: .destructive) {
+            Button("Mover a la Papelera", role: .destructive) {
                 Task { await viewModel.confirmTrash(confirmation) }
             }
         } message: { confirmation in
@@ -76,9 +97,9 @@ struct ContentView: View {
             if let analysis = viewModel.analysis {
                 if analysis.folderGroups.isEmpty {
                     ContentUnavailableView(
-                        "No Cache Candidates",
+                        "Sin archivos candidatos",
                         systemImage: "checkmark.circle",
-                        description: Text("No eligible cache files matched the current filter.")
+                        description: Text("Ningún archivo de caché elegible coincide con el filtro actual.")
                     )
                 } else {
                     List(analysis.folderGroups, selection: $viewModel.selectedFolderID) { group in
@@ -90,7 +111,7 @@ struct ContentView: View {
                         )
                         .tag(group.id)
                         .contextMenu {
-                            Button("Move Folder Candidates to Trash…", role: .destructive) {
+                            Button("Mover candidatos de la carpeta a la Papelera…", role: .destructive) {
                                 viewModel.requestTrash(for: group)
                             }
                             .disabled(viewModel.isTrashing || group.candidates.isEmpty)
@@ -102,18 +123,18 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     ProgressView()
                     if let progress = viewModel.scanProgress, progress.totalFolders > 0 {
-                        Text("Scanning \(progress.completedFolders) of \(progress.totalFolders) folders…")
+                        Text("Escaneando \(progress.completedFolders) de \(progress.totalFolders) carpetas…")
                             .font(.callout)
                             .monospacedDigit()
-                        Text("\(progress.discoveredFiles.formatted()) files · \(DisplayFormatters.formatBytes(progress.discoveredBytes))")
+                        Text("\(progress.discoveredFiles.formatted()) archivos · \(DisplayFormatters.formatBytes(progress.discoveredBytes))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     } else {
-                        Text("Scanning user caches…")
+                        Text("Escaneando cachés del usuario…")
                             .foregroundStyle(.secondary)
                     }
-                    Button("Cancel") {
+                    Button("Cancelar") {
                         viewModel.cancelScan()
                     }
                     .buttonStyle(.bordered)
@@ -122,28 +143,28 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(
-                    "Ready to Scan",
+                    "Listo para escanear",
                     systemImage: "magnifyingglass",
-                    description: Text("Click Scan to inspect user cache files.")
+                    description: Text("Haz clic en Escanear para inspeccionar los archivos de caché del usuario.")
                 )
             }
         }
-        .navigationTitle("Cache Folders")
+        .navigationTitle("Carpetas de caché")
     }
 
     private var scanProgressHeader: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 if let progress = viewModel.scanProgress, progress.totalFolders > 0 {
-                    Text("Scanning \(progress.completedFolders)/\(progress.totalFolders) folders")
+                    Text("Escaneando \(progress.completedFolders)/\(progress.totalFolders) carpetas")
                         .font(.callout.weight(.medium))
                         .monospacedDigit()
                 } else {
-                    Text("Scanning user caches…")
+                    Text("Escaneando cachés del usuario…")
                         .font(.callout.weight(.medium))
                 }
                 Spacer()
-                Button("Cancel") {
+                Button("Cancelar") {
                     viewModel.cancelScan()
                 }
                 .buttonStyle(.link)
@@ -155,7 +176,7 @@ struct ContentView: View {
                     value: Double(progress.completedFolders),
                     total: Double(progress.totalFolders)
                 )
-                Text("\(progress.discoveredFiles.formatted()) candidates · \(DisplayFormatters.formatBytes(progress.discoveredBytes))")
+                Text("\(progress.discoveredFiles.formatted()) candidatos · \(DisplayFormatters.formatBytes(progress.discoveredBytes))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -175,23 +196,29 @@ struct ContentView: View {
                     .font(.title2.weight(.semibold))
                     .monospacedDigit()
                 Spacer()
-                Text("\(analysis.candidates.count.formatted()) files")
+                Text("\(analysis.candidates.count.formatted()) archivo\(analysis.candidates.count == 1 ? "" : "s")")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
 
             HStack(spacing: 10) {
                 if analysis.cutoffDate != nil {
-                    Label("\(analysis.protectedCount.formatted()) protected", systemImage: "shield.checkered")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Label(
+                        "\(analysis.protectedCount.formatted()) protegido\(analysis.protectedCount == 1 ? "" : "s")",
+                        systemImage: "shield.checkered"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 if !analysis.unreadable.isEmpty {
                     Button {
                         viewModel.showingUnreadableSheet = true
                     } label: {
-                        Label("\(analysis.unreadable.count.formatted()) unreadable", systemImage: "exclamationmark.triangle")
-                            .font(.caption)
+                        Label(
+                            "\(analysis.unreadable.count.formatted()) ilegible\(analysis.unreadable.count == 1 ? "" : "s")",
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .font(.caption)
                     }
                     .buttonStyle(.link)
                 }
@@ -205,7 +232,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             if let errorMessage = viewModel.errorMessage {
                 statusBanner(
-                    title: "Operation failed",
+                    title: "Error en la operación",
                     message: errorMessage,
                     systemImage: "xmark.octagon.fill",
                     tint: .red
@@ -219,7 +246,7 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Moving files to Trash…")
+                    Text("Moviendo archivos a la Papelera…")
                         .font(.callout.weight(.medium))
                     Spacer()
                 }
@@ -244,9 +271,9 @@ struct ContentView: View {
                 }
             } else {
                 ContentUnavailableView(
-                    "Select a Cache Folder",
+                    "Selecciona una carpeta de caché",
                     systemImage: "folder",
-                    description: Text("Choose a folder from the sidebar to inspect its candidate files.")
+                    description: Text("Elige una carpeta de la barra lateral para inspeccionar sus archivos candidatos.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -267,10 +294,10 @@ struct ContentView: View {
                             .fontWeight(.medium)
                             .monospacedDigit()
                         Text("•")
-                        Text("\(folder.fileCount.formatted()) candidate\(folder.fileCount == 1 ? "" : "s")")
+                        Text("\(folder.fileCount.formatted()) candidato\(folder.fileCount == 1 ? "" : "s")")
                         if !folder.extensions.isEmpty {
                             Text("•")
-                            Text(folder.extensions.joined(separator: ", "))
+                            Text(folder.extensions.map(DisplayFormatters.displayExtension).joined(separator: ", "))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
@@ -286,7 +313,7 @@ struct ContentView: View {
                         viewModel.requestTrashForSelection()
                     } label: {
                         Label(
-                            "Trash Selected (\(selectedCount), \(DisplayFormatters.formatBytes(selectedBytes)))",
+                            "Mover seleccionados (\(selectedCount), \(DisplayFormatters.formatBytes(selectedBytes)))",
                             systemImage: "trash"
                         )
                     }
@@ -296,7 +323,7 @@ struct ContentView: View {
                 Button(role: .destructive) {
                     viewModel.requestTrash(for: folder)
                 } label: {
-                    Label("Trash Folder Candidates", systemImage: "trash.fill")
+                    Label("Mover candidatos de la carpeta", systemImage: "trash.fill")
                 }
                 .disabled(viewModel.isTrashing || folder.candidates.isEmpty)
             }
@@ -304,8 +331,11 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Filter files or extensions in \(viewModel.displayName(for: folder))…", text: $viewModel.searchText)
-                    .textFieldStyle(.plain)
+                TextField(
+                    "Filtrar archivos o extensiones en \(viewModel.displayName(for: folder))…",
+                    text: $viewModel.searchText
+                )
+                .textFieldStyle(.plain)
                 if !viewModel.searchText.isEmpty {
                     Button {
                         viewModel.searchText = ""
@@ -316,7 +346,7 @@ struct ContentView: View {
                     .buttonStyle(.borderless)
                 }
                 Spacer()
-                Text("Showing \(viewModel.displayedCandidates.count.formatted()) of \(viewModel.filteredCandidates.count.formatted()) · largest first")
+                Text("Mostrando \(viewModel.displayedCandidates.count.formatted()) de \(viewModel.filteredCandidates.count.formatted()) · mayor tamaño primero")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -332,7 +362,7 @@ struct ContentView: View {
     private func candidateTable(_ folder: CacheFolderGroup) -> some View {
         let rows = viewModel.displayedCandidates
         return Table(rows, selection: $viewModel.selectedFileIDs) {
-            TableColumn("File") { candidate in
+            TableColumn("Archivo") { candidate in
                 Text(candidate.relativePath)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -340,20 +370,20 @@ struct ContentView: View {
             }
             .width(min: 220, ideal: 340)
 
-            TableColumn("Extension") { candidate in
-                Text(candidate.extensionLabel)
+            TableColumn("Extensión") { candidate in
+                Text(DisplayFormatters.displayExtension(candidate.extensionLabel))
                     .foregroundStyle(.secondary)
             }
-            .width(min: 72, ideal: 95, max: 130)
+            .width(min: 72, ideal: 105, max: 140)
 
-            TableColumn("Size") { candidate in
+            TableColumn("Tamaño") { candidate in
                 Text(DisplayFormatters.formatBytes(candidate.file.byteCount))
                     .monospacedDigit()
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(min: 75, ideal: 95, max: 120)
 
-            TableColumn("Last Access") { candidate in
+            TableColumn("Último acceso") { candidate in
                 let date = viewModel.activity(for: candidate)?.lastAccessedAt
                 Text(formatDate(date))
                     .foregroundStyle(date == nil ? .secondary : .primary)
@@ -361,7 +391,7 @@ struct ContentView: View {
             }
             .width(min: 130, ideal: 155)
 
-            TableColumn("Last Opened") { candidate in
+            TableColumn("Última apertura") { candidate in
                 let date = viewModel.activity(for: candidate)?.lastOpenedAt
                 Text(formatDate(date))
                     .foregroundStyle(date == nil ? .secondary : .primary)
@@ -371,7 +401,7 @@ struct ContentView: View {
         }
         .contextMenu(forSelectionType: URL.self) { urls in
             if let first = urls.first {
-                Button("Reveal in Finder") {
+                Button("Mostrar en el Finder") {
                     viewModel.revealInFinder(first)
                 }
             }
@@ -379,7 +409,7 @@ struct ContentView: View {
             if !matching.isEmpty {
                 Divider()
                 Button(
-                    matching.count == 1 ? "Move File to Trash…" : "Move \(matching.count) Files to Trash…",
+                    matching.count == 1 ? "Mover archivo a la Papelera…" : "Mover \(matching.count) archivos a la Papelera…",
                     role: .destructive
                 ) {
                     if matching.count == 1, let single = matching.first {
@@ -400,11 +430,11 @@ struct ContentView: View {
 
     private var paginationFooter: some View {
         HStack {
-            Text("\(viewModel.remainingFilteredCount.formatted()) more file\(viewModel.remainingFilteredCount == 1 ? "" : "s") in this folder (use search or load more).")
+            Text("\(viewModel.remainingFilteredCount.formatted()) archivo\(viewModel.remainingFilteredCount == 1 ? "" : "s") más en esta carpeta (usa el buscador o carga más).")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
-            Button("Show \(min(CacheCleanerViewModel.pageSize, viewModel.remainingFilteredCount)) More") {
+            Button("Mostrar \(min(CacheCleanerViewModel.pageSize, viewModel.remainingFilteredCount)) más") {
                 viewModel.showMoreFiles()
             }
             .buttonStyle(.bordered)
@@ -418,7 +448,7 @@ struct ContentView: View {
     private var toolbarContent: some ToolbarContent {
         if let analysis = viewModel.analysis {
             ToolbarItem(placement: .status) {
-                Text("\(DisplayFormatters.formatBytes(analysis.totalBytes)) · \(analysis.candidates.count.formatted()) files")
+                Text("\(DisplayFormatters.formatBytes(analysis.totalBytes)) · \(analysis.candidates.count.formatted()) archivo\(analysis.candidates.count == 1 ? "" : "s")")
                     .font(.callout)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -431,7 +461,7 @@ struct ContentView: View {
 
         ToolbarItem(placement: .primaryAction) {
             HStack(spacing: 6) {
-                Toggle("Protect recent", isOn: $viewModel.protectRecentEnabled)
+                Toggle("Proteger recientes", isOn: $viewModel.protectRecentEnabled)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
                     .fixedSize()
@@ -449,7 +479,7 @@ struct ContentView: View {
                         .fixedSize()
 
                     Stepper(
-                        "Protection days",
+                        "Días de protección",
                         value: $viewModel.protectRecentDays,
                         in: 1...365
                     )
@@ -463,7 +493,7 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .help("Protect files accessed or opened within the last \(viewModel.protectRecentDays) days, or with no recorded activity dates.")
+            .help("Protege archivos accedidos o abiertos en los últimos \(viewModel.protectRecentDays) días, o sin fechas de actividad registradas.")
         }
         .sharedBackgroundVisibility(.hidden)
 
@@ -478,12 +508,12 @@ struct ContentView: View {
                 }
             } label: {
                 if viewModel.isScanning {
-                    Label("Cancel Scan", systemImage: "xmark.circle")
+                    Label("Cancelar escaneo", systemImage: "xmark.circle")
                 } else if viewModel.isTrashing {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Label("Scan", systemImage: "arrow.clockwise")
+                    Label("Escanear", systemImage: "arrow.clockwise")
                 }
             }
             .disabled(viewModel.isTrashing)
@@ -493,17 +523,27 @@ struct ContentView: View {
 
     private func trashReportBanner(_ report: CacheTrashReport) -> some View {
         var parts: [String] = []
-        parts.append("Moved \(report.trashed.count) file\(report.trashed.count == 1 ? "" : "s") (\(DisplayFormatters.formatBytes(report.reclaimedBytes))) to Trash.")
+        if report.trashed.count == 1 {
+            parts.append("Se movió 1 archivo (\(DisplayFormatters.formatBytes(report.reclaimedBytes))) a la Papelera.")
+        } else {
+            parts.append("Se movieron \(report.trashed.count) archivos (\(DisplayFormatters.formatBytes(report.reclaimedBytes))) a la Papelera.")
+        }
         if !report.skippedProtected.isEmpty {
-            parts.append("Skipped \(report.skippedProtected.count) protected file\(report.skippedProtected.count == 1 ? "" : "s").")
+            if report.skippedProtected.count == 1 {
+                parts.append("Se omitió 1 archivo protegido.")
+            } else {
+                parts.append("Se omitieron \(report.skippedProtected.count) archivos protegidos.")
+            }
         }
         if !report.failed.isEmpty {
-            let sample = report.failed.first.map { "\($0.url.lastPathComponent): \($0.reason)" } ?? ""
-            parts.append("\(report.failed.count) failed (\(sample)).")
+            let sample = report.failed.first.map {
+                "\($0.url.lastPathComponent): \(DisplayFormatters.failureReasonText($0.reason))"
+            } ?? ""
+            parts.append("\(report.failed.count) con error (\(sample)).")
         }
         let hasIssues = !report.failed.isEmpty || !report.skippedProtected.isEmpty
         return statusBanner(
-            title: "Trash complete",
+            title: "Papelera actualizada",
             message: parts.joined(separator: " "),
             systemImage: hasIssues ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
             tint: report.failed.isEmpty ? (report.skippedProtected.isEmpty ? .green : .orange) : .red
@@ -545,10 +585,10 @@ struct ContentView: View {
     private var unreadableSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Unreadable Paths")
+                Text("Rutas ilegibles")
                     .font(.headline)
                 Spacer()
-                Button("Done") {
+                Button("Listo") {
                     viewModel.showingUnreadableSheet = false
                 }
                 .keyboardShortcut(.defaultAction)
@@ -561,7 +601,7 @@ struct ContentView: View {
                         .textSelection(.enabled)
                 }
             } else {
-                Text("No unreadable paths.")
+                Text("No hay rutas ilegibles.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -570,7 +610,7 @@ struct ContentView: View {
     }
 
     private func formatDate(_ date: Date?) -> String {
-        guard let date else { return "Unknown" }
+        guard let date else { return "Desconocida" }
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 }
@@ -596,10 +636,10 @@ private struct FolderRowView: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text("\(group.fileCount.formatted()) file\(group.fileCount == 1 ? "" : "s")")
+                    Text("\(group.fileCount.formatted()) archivo\(group.fileCount == 1 ? "" : "s")")
                     if !group.extensions.isEmpty {
                         Text("•")
-                        let preview = group.extensions.prefix(4).joined(separator: ", ")
+                        let preview = group.extensions.prefix(4).map(DisplayFormatters.displayExtension).joined(separator: ", ")
                         let overflow = group.extensions.count > 4 ? " +\(group.extensions.count - 4)" : ""
                         Text(preview + overflow)
                             .lineLimit(1)
@@ -615,7 +655,7 @@ private struct FolderRowView: View {
             }
             .buttonStyle(.borderless)
             .disabled(isBusy || group.candidates.isEmpty)
-            .help("Move candidate files in \(displayName) to Trash")
+            .help("Mover los archivos candidatos de \(displayName) a la Papelera")
         }
         .padding(.vertical, 2)
     }
