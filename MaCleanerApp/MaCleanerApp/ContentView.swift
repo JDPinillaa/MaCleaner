@@ -1,6 +1,28 @@
 import MaCleanerCore
 import SwiftUI
 
+@MainActor
+private enum DisplayFormatters {
+    static let byteCount: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
+
+    static func formatBytes(_ bytes: UInt128) -> String {
+        guard bytes != 0 else { return "0 B" }
+        if bytes <= UInt128(Int64.max) {
+            return byteCount.string(fromByteCount: Int64(bytes))
+        }
+        return CacheAnalyzer.formatByteCount(bytes)
+    }
+
+    static func formatBytes(_ bytes: Int) -> String {
+        guard bytes != 0 else { return "0 B" }
+        return byteCount.string(fromByteCount: Int64(bytes))
+    }
+}
+
 struct ContentView: View {
     @Bindable var viewModel: CacheCleanerViewModel
 
@@ -34,19 +56,19 @@ struct ContentView: View {
         .sheet(isPresented: $viewModel.showingUnreadableSheet) {
             unreadableSheet
         }
-        .onChange(of: viewModel.selectedFolderID) {
-            viewModel.selectedFileIDs = []
-        }
-        .task {
-            if viewModel.analysis == nil {
-                await viewModel.scan()
+        .onAppear {
+            if viewModel.analysis == nil && !viewModel.isScanning {
+                viewModel.startScan()
             }
         }
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            if let analysis = viewModel.analysis {
+            if viewModel.isScanning {
+                scanProgressHeader
+                Divider()
+            } else if let analysis = viewModel.analysis {
                 summaryHeader(analysis)
                 Divider()
             }
@@ -63,7 +85,7 @@ struct ContentView: View {
                         FolderRowView(
                             group: group,
                             displayName: viewModel.displayName(for: group),
-                            isBusy: viewModel.isBusy,
+                            isBusy: viewModel.isTrashing,
                             onTrash: { viewModel.requestTrash(for: group) }
                         )
                         .tag(group.id)
@@ -71,7 +93,7 @@ struct ContentView: View {
                             Button("Move Folder Candidates to Trash…", role: .destructive) {
                                 viewModel.requestTrash(for: group)
                             }
-                            .disabled(viewModel.isBusy || group.candidates.isEmpty)
+                            .disabled(viewModel.isTrashing || group.candidates.isEmpty)
                         }
                     }
                     .listStyle(.sidebar)
@@ -79,9 +101,24 @@ struct ContentView: View {
             } else if viewModel.isScanning {
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text("Scanning user caches…")
-                        .foregroundStyle(.secondary)
+                    if let progress = viewModel.scanProgress, progress.totalFolders > 0 {
+                        Text("Scanning \(progress.completedFolders) of \(progress.totalFolders) folders…")
+                            .font(.callout)
+                            .monospacedDigit()
+                        Text("\(progress.discoveredFiles.formatted()) files · \(DisplayFormatters.formatBytes(progress.discoveredBytes))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    } else {
+                        Text("Scanning user caches…")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Cancel") {
+                        viewModel.cancelScan()
+                    }
+                    .buttonStyle(.bordered)
                 }
+                .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView(
@@ -94,10 +131,47 @@ struct ContentView: View {
         .navigationTitle("Cache Folders")
     }
 
+    private var scanProgressHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                if let progress = viewModel.scanProgress, progress.totalFolders > 0 {
+                    Text("Scanning \(progress.completedFolders)/\(progress.totalFolders) folders")
+                        .font(.callout.weight(.medium))
+                        .monospacedDigit()
+                } else {
+                    Text("Scanning user caches…")
+                        .font(.callout.weight(.medium))
+                }
+                Spacer()
+                Button("Cancel") {
+                    viewModel.cancelScan()
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+            }
+
+            if let progress = viewModel.scanProgress, progress.totalFolders > 0 {
+                ProgressView(
+                    value: Double(progress.completedFolders),
+                    total: Double(progress.totalFolders)
+                )
+                Text("\(progress.discoveredFiles.formatted()) candidates · \(DisplayFormatters.formatBytes(progress.discoveredBytes))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35))
+    }
+
     private func summaryHeader(_ analysis: CacheAnalysis) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(CacheAnalyzer.formatByteCount(analysis.totalBytes))
+                Text(DisplayFormatters.formatBytes(analysis.totalBytes))
                     .font(.title2.weight(.semibold))
                     .monospacedDigit()
                 Spacer()
@@ -150,6 +224,10 @@ struct ContentView: View {
                 folderHeader(folder)
                 Divider()
                 candidateTable(folder)
+                if viewModel.remainingFilteredCount > 0 {
+                    Divider()
+                    paginationFooter
+                }
             } else {
                 ContentUnavailableView(
                     "Select a Cache Folder",
@@ -162,54 +240,84 @@ struct ContentView: View {
     }
 
     private func folderHeader(_ folder: CacheFolderGroup) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(viewModel.displayName(for: folder))
-                    .font(.title3.weight(.semibold))
-                HStack(spacing: 8) {
-                    Text(CacheAnalyzer.formatByteCount(folder.totalBytes))
-                        .fontWeight(.medium)
-                        .monospacedDigit()
-                    Text("•")
-                    Text("\(folder.fileCount.formatted()) candidate\(folder.fileCount == 1 ? "" : "s")")
-                    if !folder.extensions.isEmpty {
+        let selectedCount = viewModel.selectedFileIDs.count
+        let selectedBytes = selectedCount > 0 ? viewModel.selectedCandidatesBytes : 0
+
+        return VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(viewModel.displayName(for: folder))
+                        .font(.title3.weight(.semibold))
+                    HStack(spacing: 8) {
+                        Text(DisplayFormatters.formatBytes(folder.totalBytes))
+                            .fontWeight(.medium)
+                            .monospacedDigit()
                         Text("•")
-                        Text(folder.extensions.joined(separator: ", "))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        Text("\(folder.fileCount.formatted()) candidate\(folder.fileCount == 1 ? "" : "s")")
+                        if !folder.extensions.isEmpty {
+                            Text("•")
+                            Text(folder.extensions.joined(separator: ", "))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
                     }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
 
-            Spacer()
+                Spacer()
 
-            if !viewModel.selectedCandidates.isEmpty {
+                if selectedCount > 0 {
+                    Button(role: .destructive) {
+                        viewModel.requestTrashForSelection()
+                    } label: {
+                        Label(
+                            "Trash Selected (\(selectedCount), \(DisplayFormatters.formatBytes(selectedBytes)))",
+                            systemImage: "trash"
+                        )
+                    }
+                    .disabled(viewModel.isTrashing)
+                }
+
                 Button(role: .destructive) {
-                    viewModel.requestTrashForSelection()
+                    viewModel.requestTrash(for: folder)
                 } label: {
-                    Label(
-                        "Trash Selected (\(viewModel.selectedCandidates.count), \(CacheAnalyzer.formatByteCount(viewModel.selectedCandidatesBytes)))",
-                        systemImage: "trash"
-                    )
+                    Label("Trash Folder Candidates", systemImage: "trash.fill")
                 }
-                .disabled(viewModel.isBusy)
+                .disabled(viewModel.isTrashing || folder.candidates.isEmpty)
             }
 
-            Button(role: .destructive) {
-                viewModel.requestTrash(for: folder)
-            } label: {
-                Label("Trash Folder Candidates", systemImage: "trash.fill")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Filter files or extensions in \(viewModel.displayName(for: folder))…", text: $viewModel.searchText)
+                    .textFieldStyle(.plain)
+                if !viewModel.searchText.isEmpty {
+                    Button {
+                        viewModel.searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                Spacer()
+                Text("Showing \(viewModel.displayedCandidates.count.formatted()) of \(viewModel.filteredCandidates.count.formatted()) · largest first")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .disabled(viewModel.isBusy || folder.candidates.isEmpty)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
     private func candidateTable(_ folder: CacheFolderGroup) -> some View {
-        Table(folder.candidates, selection: $viewModel.selectedFileIDs) {
+        let rows = viewModel.displayedCandidates
+        return Table(rows, selection: $viewModel.selectedFileIDs) {
             TableColumn("File") { candidate in
                 Text(candidate.relativePath)
                     .lineLimit(1)
@@ -225,22 +333,24 @@ struct ContentView: View {
             .width(min: 72, ideal: 95, max: 130)
 
             TableColumn("Size") { candidate in
-                Text(CacheAnalyzer.formatByteCount(UInt128(candidate.file.byteCount)))
+                Text(DisplayFormatters.formatBytes(candidate.file.byteCount))
                     .monospacedDigit()
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(min: 75, ideal: 95, max: 120)
 
             TableColumn("Last Access") { candidate in
-                Text(formatDate(candidate.activity?.lastAccessedAt))
-                    .foregroundStyle(candidate.activity?.lastAccessedAt == nil ? .secondary : .primary)
+                let date = viewModel.activity(for: candidate)?.lastAccessedAt
+                Text(formatDate(date))
+                    .foregroundStyle(date == nil ? .secondary : .primary)
                     .monospacedDigit()
             }
             .width(min: 130, ideal: 155)
 
             TableColumn("Last Opened") { candidate in
-                Text(formatDate(candidate.activity?.lastOpenedAt))
-                    .foregroundStyle(candidate.activity?.lastOpenedAt == nil ? .secondary : .primary)
+                let date = viewModel.activity(for: candidate)?.lastOpenedAt
+                Text(formatDate(date))
+                    .foregroundStyle(date == nil ? .secondary : .primary)
                     .monospacedDigit()
             }
             .width(min: 130, ideal: 155)
@@ -251,7 +361,7 @@ struct ContentView: View {
                     viewModel.revealInFinder(first)
                 }
             }
-            let matching = folder.candidates.filter { urls.contains($0.id) }
+            let matching = rows.filter { urls.contains($0.id) }
             if !matching.isEmpty {
                 Divider()
                 Button(
@@ -265,7 +375,7 @@ struct ContentView: View {
                         viewModel.requestTrashForSelection()
                     }
                 }
-                .disabled(viewModel.isBusy)
+                .disabled(viewModel.isTrashing)
             }
         } primaryAction: { urls in
             if let first = urls.first {
@@ -274,11 +384,27 @@ struct ContentView: View {
         }
     }
 
+    private var paginationFooter: some View {
+        HStack {
+            Text("\(viewModel.remainingFilteredCount.formatted()) more file\(viewModel.remainingFilteredCount == 1 ? "" : "s") in this folder (use search or load more).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Show \(min(CacheCleanerViewModel.pageSize, viewModel.remainingFilteredCount)) More") {
+                viewModel.showMoreFiles()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         if let analysis = viewModel.analysis {
             ToolbarItem(placement: .status) {
-                Text("\(CacheAnalyzer.formatByteCount(analysis.totalBytes)) (\(analysis.candidates.count.formatted()) files)")
+                Text("\(DisplayFormatters.formatBytes(analysis.totalBytes)) (\(analysis.candidates.count.formatted()) files)")
                     .font(.callout)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -290,9 +416,9 @@ struct ContentView: View {
                 Text("Protect recent")
             }
             .toggleStyle(.checkbox)
-            .disabled(viewModel.isBusy)
+            .disabled(viewModel.isTrashing)
             .onChange(of: viewModel.protectRecentEnabled) {
-                Task { await viewModel.scan() }
+                viewModel.startScan()
             }
 
             if viewModel.protectRecentEnabled {
@@ -305,32 +431,38 @@ struct ContentView: View {
                             .monospacedDigit()
                             .frame(minWidth: 34, alignment: .trailing)
                     }
-                    .disabled(viewModel.isBusy)
+                    .disabled(viewModel.isTrashing)
                     .onChange(of: viewModel.protectRecentDays) {
-                        Task { await viewModel.scan() }
+                        viewModel.startScan()
                     }
                 }
                 .help("Protect files accessed or opened within the last \(viewModel.protectRecentDays) days, or with no recorded activity dates.")
             }
 
             Button {
-                Task { await viewModel.scan() }
+                if viewModel.isScanning {
+                    viewModel.cancelScan()
+                } else {
+                    viewModel.startScan()
+                }
             } label: {
-                if viewModel.isBusy {
+                if viewModel.isScanning {
+                    Label("Cancel Scan", systemImage: "xmark.circle")
+                } else if viewModel.isTrashing {
                     ProgressView()
                         .controlSize(.small)
                 } else {
                     Label("Scan", systemImage: "arrow.clockwise")
                 }
             }
-            .disabled(viewModel.isBusy)
+            .disabled(viewModel.isTrashing)
             .keyboardShortcut("r", modifiers: .command)
         }
     }
 
     private func trashReportBanner(_ report: CacheTrashReport) -> some View {
         var parts: [String] = []
-        parts.append("Moved \(report.trashed.count) file\(report.trashed.count == 1 ? "" : "s") (\(CacheAnalyzer.formatByteCount(report.reclaimedBytes))) to Trash.")
+        parts.append("Moved \(report.trashed.count) file\(report.trashed.count == 1 ? "" : "s") (\(DisplayFormatters.formatBytes(report.reclaimedBytes))) to Trash.")
         if !report.skippedProtected.isEmpty {
             parts.append("Skipped \(report.skippedProtected.count) protected file\(report.skippedProtected.count == 1 ? "" : "s").")
         }
@@ -426,7 +558,7 @@ private struct FolderRowView: View {
                         .fontWeight(.medium)
                         .lineLimit(1)
                     Spacer()
-                    Text(CacheAnalyzer.formatByteCount(group.totalBytes))
+                    Text(DisplayFormatters.formatBytes(group.totalBytes))
                         .font(.callout)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -436,7 +568,9 @@ private struct FolderRowView: View {
                     Text("\(group.fileCount.formatted()) file\(group.fileCount == 1 ? "" : "s")")
                     if !group.extensions.isEmpty {
                         Text("•")
-                        Text(group.extensions.prefix(4).joined(separator: ", "))
+                        let preview = group.extensions.prefix(4).joined(separator: ", ")
+                        let overflow = group.extensions.count > 4 ? " +\(group.extensions.count - 4)" : ""
+                        Text(preview + overflow)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
