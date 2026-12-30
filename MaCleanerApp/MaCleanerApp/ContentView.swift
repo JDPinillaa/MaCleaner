@@ -418,41 +418,58 @@ struct ContentView: View {
     private var toolbarContent: some ToolbarContent {
         if let analysis = viewModel.analysis {
             ToolbarItem(placement: .status) {
-                Text("\(DisplayFormatters.formatBytes(analysis.totalBytes)) (\(analysis.candidates.count.formatted()) files)")
+                Text("\(DisplayFormatters.formatBytes(analysis.totalBytes)) · \(analysis.candidates.count.formatted()) files")
                     .font(.callout)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
             }
+            .sharedBackgroundVisibility(.hidden)
         }
 
-        ToolbarItemGroup(placement: .primaryAction) {
-            Toggle(isOn: $viewModel.protectRecentEnabled) {
-                Text("Protect recent")
-            }
-            .toggleStyle(.checkbox)
-            .disabled(viewModel.isTrashing)
-            .onChange(of: viewModel.protectRecentEnabled) {
-                viewModel.startScan()
-            }
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 6) {
+                Toggle("Protect recent", isOn: $viewModel.protectRecentEnabled)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(viewModel.isTrashing)
+                    .onChange(of: viewModel.protectRecentEnabled) {
+                        viewModel.startScan()
+                    }
 
-            if viewModel.protectRecentEnabled {
-                HStack(spacing: 4) {
+                if viewModel.protectRecentEnabled {
+                    Text("\(viewModel.protectRecentDays)d")
+                        .font(.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 28, alignment: .trailing)
+                        .fixedSize()
+
                     Stepper(
+                        "Protection days",
                         value: $viewModel.protectRecentDays,
                         in: 1...365
-                    ) {
-                        Text("\(viewModel.protectRecentDays)d")
-                            .monospacedDigit()
-                            .frame(minWidth: 34, alignment: .trailing)
-                    }
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
                     .disabled(viewModel.isTrashing)
                     .onChange(of: viewModel.protectRecentDays) {
                         viewModel.startScan()
                     }
                 }
-                .help("Protect files accessed or opened within the last \(viewModel.protectRecentDays) days, or with no recorded activity dates.")
             }
+            .padding(.horizontal, 8)
+            .help("Protect files accessed or opened within the last \(viewModel.protectRecentDays) days, or with no recorded activity dates.")
+        }
+        .sharedBackgroundVisibility(.hidden)
 
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        ToolbarItem(placement: .primaryAction) {
             Button {
                 if viewModel.isScanning {
                     viewModel.cancelScan()
