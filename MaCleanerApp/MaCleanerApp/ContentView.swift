@@ -276,6 +276,15 @@ struct ContentView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        if let analysis = viewModel.analysis {
+            ToolbarItem(placement: .status) {
+                Text("\(CacheAnalyzer.formatByteCount(analysis.totalBytes)) (\(analysis.candidates.count.formatted()) files)")
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+
         ToolbarItemGroup(placement: .primaryAction) {
             Toggle(isOn: $viewModel.protectRecentEnabled) {
                 Text("Protect recent")

@@ -136,7 +136,15 @@ public struct CacheTrasher {
             throw CacheAnalysisError.invalidProtectRecentDays(protectRecentDays)
         }
 
-        let rootValues = try cacheDirectory.resourceValues(
+        guard cacheDirectory.isFileURL else {
+            throw CacheTrashError.invalidCacheDirectory(cacheDirectory)
+        }
+        var freshRoot = URL(
+            filePath: cacheDirectory.path(percentEncoded: false),
+            directoryHint: .isDirectory
+        )
+        freshRoot.removeAllCachedResourceValues()
+        let rootValues = try freshRoot.resourceValues(
             forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .canonicalPathKey]
         )
         guard rootValues.isDirectory == true,
@@ -148,6 +156,7 @@ public struct CacheTrasher {
         let canonicalRootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
         let cutoff = protectRecentDays.map { referenceDate.addingTimeInterval(-Double($0) * 86_400) }
 
+        var seenInputs: Set<URL> = []
         var seenCanonicalPaths: Set<String> = []
         var trashed: [CacheTrashedItem] = []
         var skippedProtected: [URL] = []
@@ -155,14 +164,20 @@ public struct CacheTrasher {
         var reclaimedBytes: UInt128 = 0
 
         for url in files {
-            if url.pathComponents.contains("..") {
+            if !seenInputs.insert(url).inserted {
+                continue
+            }
+
+            if !url.isFileURL || url.pathComponents.contains("..") {
                 failed.append(CacheTrashFailure(url: url, reason: .outsideCacheDirectory))
                 continue
             }
 
+            var freshURL = URL(filePath: url.path(percentEncoded: false))
+            freshURL.removeAllCachedResourceValues()
             let values: URLResourceValues
             do {
-                values = try url.resourceValues(
+                values = try freshURL.resourceValues(
                     forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .canonicalPathKey, .fileSizeKey]
                 )
             } catch {
@@ -186,7 +201,7 @@ public struct CacheTrasher {
                 continue
             }
 
-            if let ancestorFailure = validateAncestors(of: url, upToCanonicalRoot: canonicalRoot) {
+            if let ancestorFailure = validateAncestors(of: freshURL, upToCanonicalRoot: canonicalRoot) {
                 failed.append(CacheTrashFailure(url: url, reason: ancestorFailure))
                 continue
             }
@@ -256,6 +271,7 @@ public struct CacheTrasher {
         var current = url.deletingLastPathComponent()
         let maxSteps = max(url.pathComponents.count, 1)
         for _ in 0..<maxSteps {
+            current.removeAllCachedResourceValues()
             let values: URLResourceValues
             do {
                 values = try current.resourceValues(forKeys: [.isSymbolicLinkKey, .canonicalPathKey])

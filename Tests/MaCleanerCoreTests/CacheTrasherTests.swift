@@ -213,6 +213,107 @@ private struct InjectedMetadataError: Error {}
     }
 }
 
+private struct TransientTrashFailure: Error {}
+
+@Test func trasherIgnoresStaleURLResourceCacheWhenCandidateReplacedBySymlinkOrDirectory() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let caches = root.appending(path: "Caches", directoryHint: .isDirectory)
+    try fm.createDirectory(at: caches, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let symVictim = caches.appending(path: "App/sym-victim.cache")
+    let dirVictim = caches.appending(path: "App/dir-victim.cache")
+    let precious = caches.appending(path: "App/precious.cache")
+    for (url, size) in [(symVictim, 10), (dirVictim, 12), (precious, 20)] {
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 1, count: size).write(to: url)
+    }
+
+    let analysis = try CacheAnalyzer().analyze(in: caches, includeActivity: false, protectRecentDays: nil)
+    let group = try #require(analysis.folderGroups.first { $0.folderName == "App" })
+    let symCandidate = try #require(group.candidates.first { $0.file.url.lastPathComponent == "sym-victim.cache" })
+    let dirCandidate = try #require(group.candidates.first { $0.file.url.lastPathComponent == "dir-victim.cache" })
+
+    // First attempt fails transiently, populating URL resource value caches on candidate URLs.
+    let firstReport = try CacheTrasher(trashItem: { _ in throw TransientTrashFailure() })
+        .trash(candidates: [symCandidate, dirCandidate], in: caches, protectRecentDays: nil)
+    #expect(firstReport.failed.count == 2)
+
+    // Replace both candidates on disk before retry.
+    try fm.removeItem(at: symVictim)
+    try fm.createSymbolicLink(at: symVictim, withDestinationURL: precious)
+
+    try fm.removeItem(at: dirVictim)
+    try fm.createDirectory(at: dirVictim, withIntermediateDirectories: true)
+    try Data(repeating: 2, count: 8).write(to: dirVictim.appending(path: "keep.dat"))
+
+    var trashed: [URL] = []
+    let retryReport = try CacheTrasher(trashItem: { url in
+        trashed.append(url)
+        return nil
+    }).trash(candidates: [symCandidate, dirCandidate], in: caches, protectRecentDays: nil)
+
+    #expect(trashed.isEmpty)
+    #expect(retryReport.trashed.isEmpty)
+    #expect(retryReport.failed.map(\.reason) == [.symbolicLink, .notRegularFile])
+}
+
+@Test func trasherIgnoresStaleCacheRootURLResourceCacheWhenRootReplacedBySymlink() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let caches = root.appending(path: "Caches", directoryHint: .isDirectory)
+    let targetDir = root.appending(path: "TargetDir", directoryHint: .isDirectory)
+    try fm.createDirectory(at: caches, withIntermediateDirectories: true)
+    try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+
+    let nsRoot = NSURL(fileURLWithPath: caches.path(percentEncoded: false))
+    let cachedRoot = nsRoot as URL
+    _ = try CacheTrasher(trashItem: { _ in nil }).trash(files: [], in: cachedRoot, protectRecentDays: nil)
+
+    try fm.removeItem(at: caches)
+    try fm.createSymbolicLink(at: caches, withDestinationURL: targetDir)
+
+    #expect(throws: CacheTrashError.self) {
+        try CacheTrasher(trashItem: { _ in nil }).trash(files: [], in: cachedRoot, protectRecentDays: nil)
+    }
+}
+
+@Test func trasherRejectsSiblingPrefixCollisionAndDeepAncestorSymlinkUnderNonCanonicalRoot() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let realParent = root.appending(path: "RealParent", directoryHint: .isDirectory)
+    let linkParent = root.appending(path: "LinkParent")
+    let realCaches = realParent.appending(path: "Caches", directoryHint: .isDirectory)
+    let siblingCaches2 = realParent.appending(path: "Caches2", directoryHint: .isDirectory)
+    try fm.createDirectory(at: realCaches.appending(path: "RealDir/Sub"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: siblingCaches2, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: linkParent, withDestinationURL: realParent)
+    defer { try? fm.removeItem(at: root) }
+
+    let deepFile = realCaches.appending(path: "RealDir/Sub/deep.cache")
+    let siblingFile = siblingCaches2.appending(path: "outside.cache")
+    try Data(repeating: 1, count: 5).write(to: deepFile)
+    try Data(repeating: 1, count: 5).write(to: siblingFile)
+
+    let symDir = realCaches.appending(path: "SymDir")
+    try fm.createSymbolicLink(at: symDir, withDestinationURL: realCaches.appending(path: "RealDir"))
+
+    let nonCanonicalCaches = linkParent.appending(path: "Caches", directoryHint: .isDirectory)
+    let viaDeepAncestorSymlink = nonCanonicalCaches.appending(path: "SymDir/Sub/deep.cache")
+
+    var trashed: [URL] = []
+    let report = try CacheTrasher(trashItem: { url in
+        trashed.append(url)
+        return nil
+    }).trash(files: [siblingFile, viaDeepAncestorSymlink], in: nonCanonicalCaches, protectRecentDays: nil)
+
+    #expect(trashed.isEmpty)
+    #expect(report.trashed.isEmpty)
+    #expect(report.failed.map(\.reason) == [.outsideCacheDirectory, .symbolicLink])
+}
+
 private func withFixture(_ body: (URL, URL) throws -> Void) throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
