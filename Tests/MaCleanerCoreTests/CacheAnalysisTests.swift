@@ -254,6 +254,75 @@ private struct InjectedError: Error {}
     }
 }
 
+@Test(.enabled(if: geteuid() != 0)) func analyzeAsyncMatchesSyncOnUnreadableRootDirectory() async throws {
+    try await withAsyncFixture { caches in
+        try makeFile(in: caches, path: "a.cache", bytes: 5)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: caches.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: caches.path) }
+
+        let syncResult = try CacheAnalyzer().analyze(in: caches, includeActivity: false, protectRecentDays: nil)
+        let asyncResult = try await CacheAnalyzer().analyzeAsync(in: caches, includeActivity: false, protectRecentDays: nil)
+        #expect(asyncResult == syncResult)
+        #expect(asyncResult.candidates.isEmpty)
+        #expect(asyncResult.unreadable.count == 1)
+    }
+}
+
+@Test func analysisRemovingTrashedURLsMatchesNonCanonicalVarURLAfterDeletion() throws {
+    try withFixture { caches in
+        try makeFile(in: caches, path: "Medium/m.tmp", bytes: 20)
+        try makeFile(in: caches, path: "Keep/k.cache", bytes: 10)
+
+        let initial = try CacheAnalyzer().analyze(in: caches, includeActivity: false, protectRecentDays: nil)
+        let medURL = try #require(initial.candidates.first { $0.relativePath == "Medium/m.tmp" }?.file.url)
+        try FileManager.default.removeItem(at: medURL)
+
+        let rawCanonical = medURL.path(percentEncoded: false)
+        if rawCanonical.hasPrefix("/private/") {
+            let nonCanonical = URL(filePath: String(rawCanonical.dropFirst("/private".count)), directoryHint: .notDirectory)
+            let updated = initial.removing(trashedURLs: [nonCanonical])
+            #expect(updated.folderGroups.map(\.folderName) == ["Keep"])
+            #expect(updated.totalBytes == 10)
+        }
+    }
+}
+
+@Test func trasherStillReReadsFreshDiskTimestampsAfterPrefetchedAsyncScan() async throws {
+    try await withAsyncFixture { caches in
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let old = now.addingTimeInterval(-60 * 86_400)
+        let file = caches.appending(path: "App/item.cache")
+        try makeFile(at: file, bytes: 10)
+        try setDates(access: old, modification: old, on: file)
+
+        let analysis = try await CacheAnalyzer().analyzeAsync(
+            in: caches,
+            includeActivity: true,
+            protectRecentDays: 30,
+            referenceDate: now,
+            metadataReader: { _ in SpotlightMetadata(lastUsedDate: nil, indexedModificationDate: nil) }
+        )
+        #expect(analysis.candidates.count == 1)
+
+        try setDates(access: now.addingTimeInterval(-60), modification: old, on: file)
+
+        let report = try CacheTrasher(
+            metadataReader: SpotlightMetadataReader { _ in
+                SpotlightMetadata(lastUsedDate: nil, indexedModificationDate: nil)
+            },
+            trashItem: { $0 }
+        ).trash(
+            candidates: analysis.candidates,
+            in: caches,
+            protectRecentDays: 30,
+            referenceDate: now
+        )
+
+        #expect(report.trashed.isEmpty)
+        #expect(report.skippedProtected.count == 1)
+    }
+}
+
 private func withAsyncFixture(_ body: (URL) async throws -> Void) async throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

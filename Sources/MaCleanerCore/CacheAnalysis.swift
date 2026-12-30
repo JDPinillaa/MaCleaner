@@ -106,7 +106,7 @@ public struct CacheAnalysis: Sendable, Equatable {
     public func removing(trashedURLs: [URL]) -> CacheAnalysis {
         guard !trashedURLs.isEmpty else { return self }
         var removedURLs: Set<URL> = []
-        removedURLs.reserveCapacity(trashedURLs.count * 3)
+        removedURLs.reserveCapacity(trashedURLs.count * 4)
         for url in trashedURLs {
             removedURLs.insert(url)
             let raw = url.path(percentEncoded: false)
@@ -116,6 +116,10 @@ public struct CacheAnalysis: Sendable, Equatable {
             if raw.hasPrefix("/private/") {
                 removedURLs.insert(
                     URL(filePath: String(raw.dropFirst("/private".count)), directoryHint: .notDirectory)
+                )
+            } else if raw.hasPrefix("/var/") || raw.hasPrefix("/tmp/") || raw.hasPrefix("/etc/") {
+                removedURLs.insert(
+                    URL(filePath: "/private" + raw, directoryHint: .notDirectory)
                 )
             }
         }
@@ -312,7 +316,23 @@ public struct CacheAnalyzer {
                 options: []
             )
         } catch {
-            throw ScanError.cannotEnumerate(directory)
+            onProgress?(
+                CacheScanProgress(
+                    completedFolders: 0,
+                    totalFolders: 0,
+                    discoveredFiles: 0,
+                    discoveredBytes: 0
+                )
+            )
+            return Self.buildAnalysis(
+                directory: directory,
+                eligible: [],
+                unreadable: [URL(filePath: canonicalRoot, directoryHint: .notDirectory)],
+                protectedCount: 0,
+                protectRecentDays: protectRecentDays,
+                cutoffDate: cutoff,
+                excludedTopLevelDirectories: excluded
+            )
         }
 
         var topLevelDirectories: [URL] = []
@@ -462,9 +482,14 @@ public struct CacheAnalyzer {
                         eligibleBytes += chunk.bytes
                         evaluatedChunks += 1
 
-                        let scaledCompleted = totalFolders > 0
-                            ? min(totalFolders, max(1, (evaluatedChunks * totalFolders) / chunkCount))
-                            : evaluatedChunks
+                        let scaledCompleted: Int
+                        if totalFolders > 0 {
+                            scaledCompleted = evaluatedChunks == chunkCount
+                                ? totalFolders
+                                : min(totalFolders - 1, (evaluatedChunks * totalFolders) / chunkCount)
+                        } else {
+                            scaledCompleted = evaluatedChunks
+                        }
                         onProgress?(
                             CacheScanProgress(
                                 completedFolders: scaledCompleted,

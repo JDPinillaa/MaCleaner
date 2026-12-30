@@ -28,7 +28,6 @@ struct TrashConfirmation: Identifiable, Equatable {
 final class CacheCleanerViewModel {
     static let pageSize = 500
     private static let lazyActivityBatchSize = 25
-    private static let lazyActivityMaxRows = 100
 
     typealias AsyncAnalyzeOperation = @Sendable (
         _ includeActivity: Bool,
@@ -194,29 +193,36 @@ final class CacheCleanerViewModel {
         }
         let throttle = ProgressThrottle()
 
-        scanTask = Task {
-            do {
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try await operation(includeActivity, days) { [weak self] progress in
-                        guard throttle.shouldReport(progress) else { return }
-                        Task { @MainActor [weak self] in
-                            guard let self, self.scanGeneration == currentGeneration else { return }
-                            self.scanProgress = progress
-                        }
-                    }
-                }.value
+        let reportProgress: @Sendable (CacheScanProgress) -> Void = { [weak self] progress in
+            guard throttle.shouldReport(progress) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.scanGeneration == currentGeneration else { return }
+                self.scanProgress = progress
+            }
+        }
 
-                guard !Task.isCancelled, self.scanGeneration == currentGeneration else { return }
+        scanTask = Task { [weak self] in
+            let detached = Task.detached(priority: .userInitiated) {
+                try await operation(includeActivity, days, reportProgress)
+            }
+            do {
+                let result = try await withTaskCancellationHandler {
+                    try await detached.value
+                } onCancel: {
+                    detached.cancel()
+                }
+
+                guard let self, !Task.isCancelled, self.scanGeneration == currentGeneration else { return }
                 self.loadedActivities = [:]
                 self.applyAnalysis(result)
                 self.isScanning = false
                 self.scanProgress = nil
             } catch is CancellationError {
-                guard self.scanGeneration == currentGeneration else { return }
+                guard let self, self.scanGeneration == currentGeneration else { return }
                 self.isScanning = false
                 self.scanProgress = nil
             } catch {
-                guard self.scanGeneration == currentGeneration else { return }
+                guard let self, self.scanGeneration == currentGeneration else { return }
                 self.errorMessage = error.localizedDescription
                 self.isScanning = false
                 self.scanProgress = nil
@@ -272,10 +278,9 @@ final class CacheCleanerViewModel {
             return
         }
         pendingTrashConfirmation = nil
-        scanTask?.cancel()
+        cancelScan()
         activityLoadTask?.cancel()
-        isScanning = false
-        scanProgress = nil
+        activityLoadTask = nil
         isTrashing = true
         errorMessage = nil
 
@@ -374,7 +379,7 @@ final class CacheCleanerViewModel {
 
     private func scheduleLazyActivityLoad() {
         activityLoadTask?.cancel()
-        let slice = filteredCandidates.prefix(min(visibleFileLimit, Self.lazyActivityMaxRows))
+        let slice = filteredCandidates.prefix(visibleFileLimit)
         let pendingURLs = slice.compactMap { candidate -> URL? in
             if candidate.activity != nil || loadedActivities[candidate.id] != nil {
                 return nil
@@ -385,7 +390,7 @@ final class CacheCleanerViewModel {
 
         let loader = activityLoader
         let batchSize = Self.lazyActivityBatchSize
-        activityLoadTask = Task {
+        activityLoadTask = Task { [weak self] in
             var index = 0
             while index < pendingURLs.count {
                 if Task.isCancelled { return }
@@ -393,7 +398,7 @@ final class CacheCleanerViewModel {
                 let batch = Array(pendingURLs[index..<end])
                 index = end
 
-                let results = await Task.detached(priority: .utility) {
+                let detachedBatch = Task.detached(priority: .utility) {
                     var map: [URL: CacheActivity] = [:]
                     map.reserveCapacity(batch.count)
                     for url in batch {
@@ -403,12 +408,16 @@ final class CacheCleanerViewModel {
                         }
                     }
                     return map
-                }.value
-
-                if Task.isCancelled { return }
+                }
+                let results = await withTaskCancellationHandler {
+                    await detachedBatch.value
+                } onCancel: {
+                    detachedBatch.cancel()
+                }
+                guard let self, !Task.isCancelled else { return }
                 if !results.isEmpty {
                     for (url, activity) in results {
-                        loadedActivities[url] = activity
+                        self.loadedActivities[url] = activity
                     }
                 }
             }
