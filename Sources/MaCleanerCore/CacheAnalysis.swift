@@ -105,21 +105,22 @@ public struct CacheAnalysis: Sendable, Equatable {
     /// recalculating totals, folder groups, and extensions without re-scanning disk.
     public func removing(trashedURLs: [URL]) -> CacheAnalysis {
         guard !trashedURLs.isEmpty else { return self }
-        var removedPaths: Set<String> = []
-        removedPaths.reserveCapacity(trashedURLs.count * 3)
+        var removedURLs: Set<URL> = []
+        removedURLs.reserveCapacity(trashedURLs.count * 3)
         for url in trashedURLs {
+            removedURLs.insert(url)
             let raw = url.path(percentEncoded: false)
-            removedPaths.insert(raw)
-            let resolved = url.resolvingSymlinksInPath().path(percentEncoded: false)
-            removedPaths.insert(resolved)
+            removedURLs.insert(URL(filePath: raw, directoryHint: .notDirectory))
+            let resolved = url.resolvingSymlinksInPath()
+            removedURLs.insert(resolved)
             if raw.hasPrefix("/private/") {
-                removedPaths.insert(String(raw.dropFirst("/private".count)))
+                removedURLs.insert(
+                    URL(filePath: String(raw.dropFirst("/private".count)), directoryHint: .notDirectory)
+                )
             }
         }
 
-        let remainingCandidates = candidates.filter { candidate in
-            !removedPaths.contains(candidate.file.url.path(percentEncoded: false))
-        }
+        let remainingCandidates = candidates.filter { !removedURLs.contains($0.file.url) }
 
         var totalBytes: UInt128 = 0
         var updatedGroups: [CacheFolderGroup] = []
@@ -130,7 +131,7 @@ public struct CacheAnalysis: Sendable, Equatable {
             var groupBytes: UInt128 = 0
             var groupExtensions: Set<String> = []
             for candidate in group.candidates {
-                if removedPaths.contains(candidate.file.url.path(percentEncoded: false)) { continue }
+                if removedURLs.contains(candidate.file.url) { continue }
                 groupCandidates.append(candidate)
                 groupBytes += UInt128(candidate.file.byteCount)
                 groupExtensions.insert(candidate.extensionLabel)
@@ -315,9 +316,9 @@ public struct CacheAnalyzer {
         }
 
         var topLevelDirectories: [URL] = []
-        var directRootEligible: [(path: String, file: CacheFile, activity: CacheActivity?)] = []
-        var directRootUnreadable: [URL] = []
-        var directRootProtected = 0
+        var directRootFiles: [(path: String, file: CacheFile)] = []
+        var allUnreadable: [URL] = []
+        var totalProtected = 0
         var discoveredBytes: UInt128 = 0
 
         for entry in topLevelEntries {
@@ -330,7 +331,7 @@ public struct CacheAnalyzer {
                     topLevelDirectories.append(entry)
                 } else if values.isRegularFile == true {
                     guard let byteCount = values.fileSize else {
-                        directRootUnreadable.append(entry)
+                        allUnreadable.append(entry)
                         continue
                     }
                     let file = CacheFile(
@@ -340,34 +341,22 @@ public struct CacheAnalyzer {
                         lastModifiedAt: needsActivity ? values.contentModificationDate : nil,
                         hasPrefetchedTimestamps: needsActivity
                     )
-                    if needsActivity {
-                        do {
-                            if let activity = try CacheActivity.readCandidate(
-                                for: file,
-                                protectingSince: cutoff,
-                                readMetadata: metadataReader
-                            ) {
-                                directRootEligible.append((entry.path(percentEncoded: false), file, activity))
-                                discoveredBytes += UInt128(byteCount)
-                            } else {
-                                directRootProtected += 1
-                            }
-                        } catch {
-                            directRootUnreadable.append(entry)
-                        }
+                    if let cutoff, let lastAccess = file.lastAccessedAt, lastAccess >= cutoff {
+                        totalProtected += 1
                     } else {
-                        directRootEligible.append((entry.path(percentEncoded: false), file, nil))
+                        directRootFiles.append((entry.path(percentEncoded: false), file))
                         discoveredBytes += UInt128(byteCount)
                     }
                 }
             } catch {
-                directRootUnreadable.append(entry)
+                allUnreadable.append(entry)
             }
         }
 
         let totalFolders = topLevelDirectories.count
         var completedFolders = 0
-        var discoveredFiles = directRootEligible.count
+        var discoveredFiles = directRootFiles.count
+        let concurrency = max(1, maxConcurrency)
 
         onProgress?(
             CacheScanProgress(
@@ -378,13 +367,11 @@ public struct CacheAnalyzer {
             )
         )
 
-        var allEligible = directRootEligible
-        var allUnreadable = directRootUnreadable
-        var totalProtected = directRootProtected
-        let concurrency = max(1, maxConcurrency)
+        // Phase 1: Parallel directory enumeration with timestamp prefetch and immediate access-date short-circuit.
+        var scannedFiles = directRootFiles
 
         if !topLevelDirectories.isEmpty {
-            try await withThrowingTaskGroup(of: FolderScanChunk.self) { group in
+            try await withThrowingTaskGroup(of: RawFolderScanChunk.self) { group in
                 var nextIndex = 0
 
                 func enqueueNext() {
@@ -392,11 +379,10 @@ public struct CacheAnalyzer {
                     let subdir = topLevelDirectories[nextIndex]
                     nextIndex += 1
                     group.addTask {
-                        try Self.scanFolderConcurrent(
+                        try Self.enumerateFolderConcurrent(
                             subdir: subdir,
-                            needsActivity: needsActivity,
-                            cutoff: cutoff,
-                            metadataReader: metadataReader
+                            includeTimestamps: needsActivity,
+                            cutoff: cutoff
                         )
                     }
                 }
@@ -407,25 +393,102 @@ public struct CacheAnalyzer {
 
                 while let chunk = try await group.next() {
                     try Task.checkCancellation()
-                    allEligible.append(contentsOf: chunk.entries)
+                    scannedFiles.append(contentsOf: chunk.files)
                     allUnreadable.append(contentsOf: chunk.unreadable)
                     totalProtected += chunk.protectedCount
-                    discoveredFiles += chunk.entries.count
+                    discoveredFiles += chunk.files.count
                     discoveredBytes += chunk.bytes
                     completedFolders += 1
 
-                    onProgress?(
-                        CacheScanProgress(
-                            completedFolders: completedFolders,
-                            totalFolders: totalFolders,
-                            discoveredFiles: discoveredFiles,
-                            discoveredBytes: discoveredBytes
+                    if !needsActivity {
+                        onProgress?(
+                            CacheScanProgress(
+                                completedFolders: completedFolders,
+                                totalFolders: totalFolders,
+                                discoveredFiles: discoveredFiles,
+                                discoveredBytes: discoveredBytes
+                            )
                         )
-                    )
+                    }
 
                     enqueueNext()
                 }
             }
+        }
+
+        try Task.checkCancellation()
+
+        // Phase 2: When activity/Spotlight evaluation is needed, shard across balanced file chunks
+        // so one huge folder (e.g. JetBrains) utilizes all CPU cores instead of straggling on one core.
+        var allEligible: [(path: String, file: CacheFile, activity: CacheActivity?)] = []
+        if needsActivity {
+            let chunkSize = 512
+            let chunkCount = scannedFiles.isEmpty ? 0 : (scannedFiles.count + chunkSize - 1) / chunkSize
+            let progressTotal = max(totalFolders, chunkCount)
+            var evaluatedChunks = 0
+            var eligibleFiles = 0
+            var eligibleBytes: UInt128 = 0
+            allEligible.reserveCapacity(scannedFiles.count)
+
+            if chunkCount > 0 {
+                try await withThrowingTaskGroup(of: EvaluatedChunk.self) { group in
+                    var nextChunk = 0
+
+                    func enqueueChunk() {
+                        guard nextChunk < chunkCount else { return }
+                        let start = nextChunk * chunkSize
+                        let end = min(start + chunkSize, scannedFiles.count)
+                        let slice = Array(scannedFiles[start..<end])
+                        nextChunk += 1
+                        group.addTask {
+                            try Self.evaluateActivityChunk(
+                                slice: slice,
+                                cutoff: cutoff,
+                                metadataReader: metadataReader
+                            )
+                        }
+                    }
+
+                    for _ in 0..<min(concurrency, chunkCount) {
+                        enqueueChunk()
+                    }
+
+                    while let chunk = try await group.next() {
+                        try Task.checkCancellation()
+                        allEligible.append(contentsOf: chunk.entries)
+                        allUnreadable.append(contentsOf: chunk.unreadable)
+                        totalProtected += chunk.protectedCount
+                        eligibleFiles += chunk.entries.count
+                        eligibleBytes += chunk.bytes
+                        evaluatedChunks += 1
+
+                        let scaledCompleted = totalFolders > 0
+                            ? min(totalFolders, max(1, (evaluatedChunks * totalFolders) / chunkCount))
+                            : evaluatedChunks
+                        onProgress?(
+                            CacheScanProgress(
+                                completedFolders: scaledCompleted,
+                                totalFolders: totalFolders > 0 ? totalFolders : progressTotal,
+                                discoveredFiles: eligibleFiles,
+                                discoveredBytes: eligibleBytes
+                            )
+                        )
+
+                        enqueueChunk()
+                    }
+                }
+            } else {
+                onProgress?(
+                    CacheScanProgress(
+                        completedFolders: totalFolders,
+                        totalFolders: totalFolders,
+                        discoveredFiles: 0,
+                        discoveredBytes: 0
+                    )
+                )
+            }
+        } else {
+            allEligible = scannedFiles.map { ($0.path, $0.file, nil) }
         }
 
         try Task.checkCancellation()
@@ -450,27 +513,33 @@ public struct CacheAnalyzer {
         )
     }
 
-    private struct FolderScanChunk: Sendable {
+    private struct RawFolderScanChunk: Sendable {
+        let files: [(path: String, file: CacheFile)]
+        let unreadable: [URL]
+        let protectedCount: Int
+        let bytes: UInt128
+    }
+
+    private struct EvaluatedChunk: Sendable {
         let entries: [(path: String, file: CacheFile, activity: CacheActivity?)]
         let unreadable: [URL]
         let protectedCount: Int
         let bytes: UInt128
     }
 
-    private static func scanFolderConcurrent(
+    private static func enumerateFolderConcurrent(
         subdir: URL,
-        needsActivity: Bool,
-        cutoff: Date?,
-        metadataReader: @Sendable (URL) throws -> SpotlightMetadata
-    ) throws -> FolderScanChunk {
+        includeTimestamps: Bool,
+        cutoff: Date?
+    ) throws -> RawFolderScanChunk {
         try Task.checkCancellation()
         var keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-        if needsActivity {
+        if includeTimestamps {
             keys.insert(.contentAccessDateKey)
             keys.insert(.contentModificationDateKey)
         }
 
-        var entries: [(path: String, file: CacheFile, activity: CacheActivity?)] = []
+        var files: [(path: String, file: CacheFile)] = []
         var unreadable: [URL] = []
         var protectedCount = 0
         var bytes: UInt128 = 0
@@ -484,7 +553,7 @@ public struct CacheAnalyzer {
                 return true
             }
         ) else {
-            return FolderScanChunk(entries: [], unreadable: [subdir], protectedCount: 0, bytes: 0)
+            return RawFolderScanChunk(files: [], unreadable: [subdir], protectedCount: 0, bytes: 0)
         }
 
         var processed = 0
@@ -501,38 +570,65 @@ public struct CacheAnalyzer {
                     unreadable.append(url)
                     continue
                 }
+                let lastAccess = includeTimestamps ? values.contentAccessDate : nil
+                if let cutoff, let lastAccess, lastAccess >= cutoff {
+                    protectedCount += 1
+                    continue
+                }
                 let file = CacheFile(
                     url: url,
                     byteCount: byteCount,
-                    lastAccessedAt: needsActivity ? values.contentAccessDate : nil,
-                    lastModifiedAt: needsActivity ? values.contentModificationDate : nil,
-                    hasPrefetchedTimestamps: needsActivity
+                    lastAccessedAt: lastAccess,
+                    lastModifiedAt: includeTimestamps ? values.contentModificationDate : nil,
+                    hasPrefetchedTimestamps: includeTimestamps
                 )
-                if needsActivity {
-                    do {
-                        if let activity = try CacheActivity.readCandidate(
-                            for: file,
-                            protectingSince: cutoff,
-                            readMetadata: metadataReader
-                        ) {
-                            entries.append((url.path(percentEncoded: false), file, activity))
-                            bytes += UInt128(byteCount)
-                        } else {
-                            protectedCount += 1
-                        }
-                    } catch {
-                        unreadable.append(url)
-                    }
-                } else {
-                    entries.append((url.path(percentEncoded: false), file, nil))
-                    bytes += UInt128(byteCount)
-                }
+                files.append((url.path(percentEncoded: false), file))
+                bytes += UInt128(byteCount)
             } catch {
                 unreadable.append(url)
             }
         }
 
-        return FolderScanChunk(
+        return RawFolderScanChunk(
+            files: files,
+            unreadable: unreadable,
+            protectedCount: protectedCount,
+            bytes: bytes
+        )
+    }
+
+    private static func evaluateActivityChunk(
+        slice: [(path: String, file: CacheFile)],
+        cutoff: Date?,
+        metadataReader: @Sendable (URL) throws -> SpotlightMetadata
+    ) throws -> EvaluatedChunk {
+        var entries: [(path: String, file: CacheFile, activity: CacheActivity?)] = []
+        entries.reserveCapacity(slice.count)
+        var unreadable: [URL] = []
+        var protectedCount = 0
+        var bytes: UInt128 = 0
+
+        for (index, item) in slice.enumerated() {
+            if index & 63 == 0 {
+                try Task.checkCancellation()
+            }
+            do {
+                if let activity = try CacheActivity.readCandidate(
+                    for: item.file,
+                    protectingSince: cutoff,
+                    readMetadata: metadataReader
+                ) {
+                    entries.append((item.path, item.file, activity))
+                    bytes += UInt128(item.file.byteCount)
+                } else {
+                    protectedCount += 1
+                }
+            } catch {
+                unreadable.append(item.file.url)
+            }
+        }
+
+        return EvaluatedChunk(
             entries: entries,
             unreadable: unreadable,
             protectedCount: protectedCount,
