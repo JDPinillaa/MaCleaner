@@ -61,7 +61,59 @@ public struct CacheActivity: Sendable, Equatable {
         metadataReader: SpotlightMetadataReader = .system
     ) throws -> Self? {
         let values = try url.resourceValues(forKeys: [.contentAccessDateKey, .contentModificationDateKey])
-        let lastAccess = values.contentAccessDate
+        return try readCandidate(
+            at: url,
+            lastAccess: values.contentAccessDate,
+            currentModificationDate: values.contentModificationDate,
+            protectingSince: cutoff,
+            metadataReader: { try metadataReader.metadata(at: $0) }
+        )
+    }
+
+    /// Reads activity metadata using prefetched timestamps from `CacheFile` when available.
+    public static func readCandidate(
+        for file: CacheFile,
+        protectingSince cutoff: Date?,
+        metadataReader: SpotlightMetadataReader = .system
+    ) throws -> Self? {
+        try readCandidate(
+            for: file,
+            protectingSince: cutoff,
+            readMetadata: { try metadataReader.metadata(at: $0) }
+        )
+    }
+
+    internal static func readCandidate(
+        for file: CacheFile,
+        protectingSince cutoff: Date?,
+        readMetadata: (URL) throws -> SpotlightMetadata
+    ) throws -> Self? {
+        let lastAccess: Date?
+        let currentModificationDate: Date?
+        if file.hasPrefetchedTimestamps {
+            lastAccess = file.lastAccessedAt
+            currentModificationDate = file.lastModifiedAt
+        } else {
+            let values = try file.url.resourceValues(forKeys: [.contentAccessDateKey, .contentModificationDateKey])
+            lastAccess = values.contentAccessDate
+            currentModificationDate = values.contentModificationDate
+        }
+        return try readCandidate(
+            at: file.url,
+            lastAccess: lastAccess,
+            currentModificationDate: currentModificationDate,
+            protectingSince: cutoff,
+            metadataReader: readMetadata
+        )
+    }
+
+    private static func readCandidate(
+        at url: URL,
+        lastAccess: Date?,
+        currentModificationDate: Date?,
+        protectingSince cutoff: Date?,
+        metadataReader: (URL) throws -> SpotlightMetadata
+    ) throws -> Self? {
         // A recent filesystem access is enough to protect the file without a Spotlight lookup.
         if let cutoff, let lastAccess, lastAccess >= cutoff { return nil }
 
@@ -69,7 +121,7 @@ public struct CacheActivity: Sendable, Equatable {
             lastAccessedAt: lastAccess,
             lastOpenedAt: try readOpeningDate(
                 at: url,
-                currentModificationDate: values.contentModificationDate,
+                currentModificationDate: currentModificationDate,
                 metadataReader: metadataReader
             )
         )
@@ -80,9 +132,9 @@ public struct CacheActivity: Sendable, Equatable {
     private static func readOpeningDate(
         at url: URL,
         currentModificationDate: Date?,
-        metadataReader: SpotlightMetadataReader
+        metadataReader: (URL) throws -> SpotlightMetadata
     ) throws -> Date? {
-        let metadata = try metadataReader.metadata(at: url)
+        let metadata = try metadataReader(url)
         guard let used = metadata.lastUsedDate,
               let indexedModified = metadata.indexedModificationDate,
               // Spotlight can return the modification time even for a file that was never opened.
