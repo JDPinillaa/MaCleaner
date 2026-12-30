@@ -1,7 +1,7 @@
 import CoreServices
 import Foundation
 
-public struct SpotlightMetadata: Equatable {
+public struct SpotlightMetadata: Sendable, Equatable {
     public let lastUsedDate: Date?
     public let indexedModificationDate: Date?
 
@@ -39,7 +39,7 @@ public struct SpotlightMetadataReader {
     }
 }
 
-public struct CacheActivity {
+public struct CacheActivity: Sendable, Equatable {
     public let lastAccessedAt: Date?
     public let lastOpenedAt: Date?
 
