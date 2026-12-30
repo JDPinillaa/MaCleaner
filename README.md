@@ -1,45 +1,65 @@
 # MaCleaner
 
-MaCleaner is a macOS cache inspection and cleanup toolkit with a read-only command-line tool (`macleaner`) and a native SwiftUI desktop app (`MaCleanerApp`), both powered by `MaCleanerCore`. The CLI does not delete, move, or modify files; Trash actions are available interactively in the desktop app with explicit confirmation.
+MaCleaner es una herramienta para inspeccionar y limpiar archivos de caché de usuario en macOS. Incluye una utilidad de línea de comandos de solo lectura (`macleaner`) y una aplicación de escritorio nativa en SwiftUI (`MaCleanerApp`), ambas impulsadas por `MaCleanerCore`. La CLI no elimina, mueve ni modifica archivos; las acciones de envío a la Papelera están disponibles de forma interactiva en la aplicación de escritorio con confirmación explícita.
 
-## Scan your caches
+## Escaneo desde la línea de comandos
 
-Requires macOS 26 or later and Swift 6.2 or later to build from source.
+Requiere macOS 26 o posterior y Swift 6.2 o posterior para compilar desde el código fuente.
 
 ```sh
 swift run macleaner scan
 ```
 
-The summary reports the candidate count, total logical size, up to five largest top-level cache folders, and the number of unreadable paths. Each folder row lists the extensions of its candidate files, aggregated recursively, lowercased, and sorted; files without an extension appear as `(no extension)`. Files directly in the cache directory count as a separate group with the same extension reporting. Activity filtering also filters these extension lists. Sizes do not estimate how much disk space a cleanup would free.
+El resumen muestra la cantidad de archivos candidatos, el tamaño lógico total, hasta las cinco carpetas de caché de primer nivel más grandes y el número de rutas ilegibles. Cada fila de carpeta lista las extensiones de sus archivos candidatos, agregadas recursivamente, en minúsculas y ordenadas; los archivos sin extensión se muestran como `(no extension)` en la CLI y como `(sin extensión)` en la aplicación gráfica. Los archivos ubicados directamente en el directorio de caché se agrupan por separado con el mismo formato de extensiones. El filtrado por actividad también filtra estas listas de extensiones. Los tamaños reportados son tamaños lógicos y no garantizan el espacio exacto que se liberaría en disco.
 
-MaCleaner skips `~/Library/Caches/Homebrew` in every scan and does not include it in the counts or sizes. Other cache folders, including JetBrains, remain in scope.
+MaCleaner excluye `~/Library/Caches/Homebrew` en todos los escaneos y no lo incluye en los conteos ni en los tamaños. Otras carpetas de caché, como JetBrains, permanecen dentro del alcance.
 
-To see every candidate's path, size in bytes, and activity dates, plus the individual unreadable paths:
+Para ver la ruta de cada archivo candidato, su tamaño en bytes y sus fechas de actividad, además de cada ruta ilegible por separado:
 
 ```sh
 swift run macleaner scan --details
 ```
 
-`Last access` is the filesystem access date. `Last opened` is the date reported by Spotlight as last used, when it can be distinguished from the modification date. They are reported separately in UTC; unavailable or ambiguous dates are shown as `unknown`. An unreadable metadata value is not the same as an unavailable date: it is reported as an unreadable path instead.
+`Last access` corresponde a la fecha de último acceso registrada por el sistema de archivos. `Last opened` corresponde a la fecha reportada por Spotlight como último uso, cuando puede distinguirse de la fecha de modificación. Ambas se muestran en UTC; las fechas no disponibles o ambiguas aparecen como `unknown`. Un error al leer metadatos no se trata como fecha no disponible, sino que se reporta como ruta ilegible.
 
-To exclude files with access or opening activity in the last 30 days, or with neither date available:
+Para excluir archivos accedidos o abiertos en los últimos 30 días, o sin ninguna fecha de actividad disponible:
 
 ```sh
 swift run macleaner scan --protect-recent 30
 ```
 
-Use any positive whole number of days. The filter also works with `--details`. Without it, files are not filtered by activity. An old timestamp is not evidence that a file is safe to delete.
+Se puede indicar cualquier número entero positivo de días. El filtro también funciona con `--details`. Sin esta opción, los archivos no se filtran por actividad. Una fecha antigua por sí sola no garantiza que un archivo pueda eliminarse sin consecuencias.
 
-A candidate is a regular file found in the user cache directory, not a recommendation to delete it. The scan skips symbolic links. If a file scan or a requested activity metadata read fails, either mode reports the remaining candidates, warns on standard error, and exits with status 1. The affected file is not counted as a candidate or as protected by the activity filter. The summary reads activity metadata only when `--protect-recent` is present.
+Un candidato es un archivo regular encontrado dentro del directorio de caché del usuario, no una recomendación automática de borrado. El escaneo omite enlaces simbólicos. Si falla el escaneo de una ruta o la lectura de metadatos de actividad solicitada, ambos modos conservan los resultados restantes, emiten una advertencia por error estándar y finalizan con código de salida `1`. El archivo afectado no se cuenta como candidato ni como protegido por el filtro de actividad. El resumen solo lee metadatos de actividad cuando se utiliza `--protect-recent`.
 
-Run `swift run macleaner scan --help` for command help.
+Ejecuta `swift run macleaner scan --help` para consultar la ayuda del comando.
 
-## macOS SwiftUI App
+## Aplicación de escritorio en SwiftUI para macOS
 
-Open `MaCleanerApp/MaCleanerApp.xcodeproj` in Xcode (macOS 26+ SDK, Swift 6) and run the `MaCleanerApp` scheme.
+Abre `MaCleanerApp/MaCleanerApp.xcodeproj` en Xcode (SDK de macOS 26 o posterior, Swift 6) y ejecuta el esquema `MaCleanerApp`.
 
-The desktop app links the local `MaCleanerCore` Swift package and runs without App Sandbox so it can inspect and move user cache files under `~/Library/Caches` to macOS Trash. It lets you browse cache folders sorted by size with their file extensions, inspect individual files and activity dates, toggle recency protection (enabled by default for 30 days), and move either selected files or a folder's eligible candidate files to Trash after explicit confirmation. Before moving each file, `CacheTrasher` revalidates that it is a non-symlink regular file inside `~/Library/Caches`, outside `Homebrew`, and not protected by the active recency filter.
+La aplicación de escritorio enlaza el paquete local `MaCleanerCore` y se ejecuta sin App Sandbox para poder inspeccionar y mover a la Papelera de macOS los archivos de caché del usuario dentro de `~/Library/Caches`. Permite:
 
-## Development
+- Escaneo paralelo con indicador de progreso en vivo y cancelación inmediata.
+- Explorar carpetas de caché ordenadas por tamaño con cantidad de archivos y extensiones.
+- Inspeccionar archivos ordenados por mayor tamaño primero, con búsqueda instantánea, paginación para carpetas grandes, carga diferida de fechas de actividad y acceso directo para mostrar en el Finder.
+- Activar o desactivar la protección de archivos recientes (habilitada por defecto en 30 días).
+- Mover a la Papelera archivos seleccionados o todos los candidatos elegibles de una carpeta con confirmación explícita y actualización incremental inmediata.
 
-Run `swift test` to test scanning, shared analysis, `CacheTrasher` safety checks, and CLI output against temporary directories. `MaCleanerCore` handles filesystem scanning, analysis, activity checks, and safe Trash operations without depending on the CLI or UI. `MaCleanerCLI` resolves the current user's cache directory and prints CLI reports. `MaCleanerApp` provides the native SwiftUI interface on top of `MaCleanerCore`.
+Antes de mover cada archivo, `CacheTrasher` vuelve a validar con rutas frescas sin caché que se trate de un archivo regular sin enlaces simbólicos (ni en el archivo ni en sus carpetas ancestras), dentro de `~/Library/Caches`, fuera de `Homebrew` y no protegido por la ventana de recencia activa.
+
+## Desarrollo
+
+Ejecuta `swift test` para correr la suite de pruebas de escaneo, análisis compartido, concurrencia, validaciones de seguridad de `CacheTrasher` y salida de la CLI sobre directorios temporales aislados.
+
+Para compilar la aplicación gráfica desde la terminal:
+
+```sh
+xcodebuild -project MaCleanerApp/MaCleanerApp.xcodeproj -scheme MaCleanerApp -configuration Debug build
+```
+
+Arquitectura de módulos:
+
+- `MaCleanerCore`: escaneo del sistema de archivos, análisis compartido sincrónico y paralelo, verificación de actividad y operaciones seguras de Papelera, sin depender de la CLI ni de la interfaz gráfica.
+- `MaCleanerCLI`: resuelve el directorio de caché del usuario actual y presenta los reportes en terminal.
+- `MaCleanerApp`: interfaz nativa en SwiftUI construida sobre `MaCleanerCore`.

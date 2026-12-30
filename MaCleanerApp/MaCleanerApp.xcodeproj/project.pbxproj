@@ -101,9 +101,10 @@
 			};
 			buildConfigurationList = A80000010000000000000001 /* Build configuration list for PBXProject "MaCleanerApp" */;
 			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = en;
+			developmentRegion = es;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				es,
 				en,
 				Base,
 			);
