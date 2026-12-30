@@ -122,6 +122,148 @@ private struct InjectedError: Error {}
     }
 }
 
+@Test func analyzeAsyncMatchesSynchronousAnalysisAndReportsProgress() async throws {
+    try await withAsyncFixture { caches in
+        let oldA = caches.appending(path: "Alpha/old.cache")
+        let oldB = caches.appending(path: "Beta/Sub/deep.LOG")
+        let recentC = caches.appending(path: "Gamma/new.cache")
+        let direct = caches.appending(path: "loose.tmp")
+        let homebrew = caches.appending(path: "Homebrew/ignored.cache")
+        for (file, bytes) in [(oldA, 10), (oldB, 25), (recentC, 15), (direct, 4), (homebrew, 99)] {
+            try makeFile(at: file, bytes: bytes)
+        }
+
+        let symlink = caches.appending(path: "Alpha/link.cache")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: oldA)
+
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let oldAccess = now.addingTimeInterval(-60 * 86_400)
+        let oldMod = oldAccess.addingTimeInterval(-3_600)
+        let oldOpened = now.addingTimeInterval(-45 * 86_400)
+        let recentAccess = now.addingTimeInterval(-86_400)
+        let recentMod = recentAccess.addingTimeInterval(-3_600)
+
+        for file in [oldA, oldB, direct] {
+            try setDates(access: oldAccess, modification: oldMod, on: file)
+        }
+        try setDates(access: recentAccess, modification: recentMod, on: recentC)
+
+        let syncReader = SpotlightMetadataReader { _ in
+            SpotlightMetadata(lastUsedDate: oldOpened, indexedModificationDate: oldMod)
+        }
+        let syncResult = try CacheAnalyzer(metadataReader: syncReader).analyze(
+            in: caches,
+            includeActivity: true,
+            protectRecentDays: 30,
+            referenceDate: now
+        )
+
+        final class ProgressBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var snapshots: [CacheScanProgress] = []
+            func append(_ progress: CacheScanProgress) {
+                lock.lock()
+                snapshots.append(progress)
+                lock.unlock()
+            }
+        }
+        let progressBox = ProgressBox()
+
+        let asyncResult = try await CacheAnalyzer().analyzeAsync(
+            in: caches,
+            includeActivity: true,
+            protectRecentDays: 30,
+            referenceDate: now,
+            maxConcurrency: 4,
+            metadataReader: { _ in
+                SpotlightMetadata(lastUsedDate: oldOpened, indexedModificationDate: oldMod)
+            },
+            onProgress: { progress in
+                progressBox.append(progress)
+            }
+        )
+
+        #expect(asyncResult == syncResult)
+        #expect(!progressBox.snapshots.isEmpty)
+        let finalProgress = try #require(progressBox.snapshots.last)
+        #expect(finalProgress.completedFolders == finalProgress.totalFolders)
+        #expect(finalProgress.totalFolders == 3)
+    }
+}
+
+@Test func analysisRemovingTrashedURLsUpdatesTotalsExtensionsAndDropsEmptyFolders() throws {
+    try withFixture { caches in
+        try makeFile(in: caches, path: "Studio/keep.cache", bytes: 10)
+        try makeFile(in: caches, path: "Studio/drop.log", bytes: 30)
+        try makeFile(in: caches, path: "Single/only.tmp", bytes: 25)
+        try makeFile(in: caches, path: "root.dat", bytes: 5)
+
+        let initial = try CacheAnalyzer().analyze(in: caches, includeActivity: false, protectRecentDays: nil)
+        #expect(initial.folderGroups.map(\.folderName) == ["Studio", "Single", nil])
+        #expect(initial.totalBytes == 70)
+
+        let dropLog = try #require(initial.candidates.first { $0.relativePath == "Studio/drop.log" }?.file.url)
+        let onlyTmp = try #require(initial.candidates.first { $0.relativePath == "Single/only.tmp" }?.file.url)
+
+        let updated = initial.removing(trashedURLs: [dropLog, onlyTmp])
+
+        #expect(updated.candidates.count == 2)
+        #expect(updated.totalBytes == 15)
+        #expect(updated.folderGroups.map(\.folderName) == ["Studio", nil])
+        let studio = try #require(updated.folderGroups.first { $0.folderName == "Studio" })
+        #expect(studio.totalBytes == 10)
+        #expect(studio.extensions == [".cache"])
+        #expect(studio.fileCount == 1)
+    }
+}
+
+@Test(.enabled(if: geteuid() != 0)) func analyzeAsyncRecordsUnreadableTopLevelDirectoryLikeSyncScan() async throws {
+    try await withAsyncFixture { caches in
+        let blocked = caches.appending(path: "Blocked", directoryHint: .isDirectory)
+        let visible = caches.appending(path: "Visible/ok.cache")
+        try makeFile(at: blocked.appending(path: "hidden.cache"), bytes: 9)
+        try makeFile(at: visible, bytes: 4)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: blocked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blocked.path) }
+
+        let syncResult = try CacheAnalyzer().analyze(in: caches, includeActivity: false, protectRecentDays: nil)
+        let asyncResult = try await CacheAnalyzer().analyzeAsync(
+            in: caches,
+            includeActivity: false,
+            protectRecentDays: nil,
+            maxConcurrency: 2
+        )
+
+        #expect(asyncResult == syncResult)
+        #expect(asyncResult.unreadable.count == 1)
+        #expect(asyncResult.unreadable[0].lastPathComponent == "Blocked")
+        #expect(asyncResult.candidates.count == 1)
+    }
+}
+
+@Test func analyzeAsyncRespectsTaskCancellation() async throws {
+    try await withAsyncFixture { caches in
+        try makeFile(in: caches, path: "Alpha/a.cache", bytes: 4)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await CacheAnalyzer().analyzeAsync(in: caches, includeActivity: false, protectRecentDays: nil)
+        }
+        await #expect(throws: CancellationError.self) {
+            try await task.value
+        }
+    }
+}
+
+private func withAsyncFixture(_ body: (URL) async throws -> Void) async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let caches = root.appending(path: "Caches", directoryHint: .isDirectory)
+    try manager.createDirectory(at: caches, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: root) }
+    let canonical = try #require(caches.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+    try await body(URL(filePath: canonical, directoryHint: .isDirectory))
+}
+
 private func withFixture(_ body: (URL) throws -> Void) throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
