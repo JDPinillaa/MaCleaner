@@ -74,6 +74,17 @@ if [[ ! -d "$PROJECT_PATH" ]]; then
   exit 1
 fi
 
+if [[ "$INSTALL_APP" -eq 1 ]]; then
+  if [[ ! -d "$INSTALL_DIR" ]]; then
+    echo "Error: install directory does not exist: $INSTALL_DIR" >&2
+    exit 1
+  fi
+  if [[ ! -w "$INSTALL_DIR" ]]; then
+    echo "Error: install directory is not writable: $INSTALL_DIR" >&2
+    exit 1
+  fi
+fi
+
 SCRATCH_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "$SCRATCH_DIR"
@@ -81,15 +92,19 @@ cleanup() {
 trap cleanup EXIT
 
 DERIVED_DATA="$SCRATCH_DIR/DerivedData"
+BUILD_LOG="$SCRATCH_DIR/xcodebuild.log"
 
 echo "Building $APP_NAME ($CONFIGURATION)..."
-xcodebuild \
+if ! xcodebuild \
   -project "$PROJECT_PATH" \
   -scheme "$SCHEME" \
   -configuration "$CONFIGURATION" \
   -destination "platform=macOS,arch=$(uname -m)" \
   -derivedDataPath "$DERIVED_DATA" \
-  build >/dev/null
+  build >"$BUILD_LOG" 2>&1; then
+  cat "$BUILD_LOG" >&2
+  exit 1
+fi
 
 BUILT_APP="$DERIVED_DATA/Build/Products/$CONFIGURATION/$APP_NAME"
 if [[ ! -d "$BUILT_APP" ]]; then
@@ -127,17 +142,13 @@ if [[ "$CREATE_DMG" -eq 1 ]]; then
 fi
 
 if [[ "$INSTALL_APP" -eq 1 ]]; then
-  if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "Error: install directory does not exist: $INSTALL_DIR" >&2
-    exit 1
-  fi
-  if [[ ! -w "$INSTALL_DIR" ]]; then
-    echo "Error: install directory is not writable: $INSTALL_DIR" >&2
-    exit 1
-  fi
+  OUTPUT_REAL="$(cd "$OUTPUT_DIR" && pwd -P)"
+  INSTALL_REAL="$(cd "$INSTALL_DIR" && pwd -P)"
   TARGET_APP="$INSTALL_DIR/$APP_NAME"
-  rm -rf "$TARGET_APP"
-  ditto "$OUT_APP" "$TARGET_APP"
-  codesign --verify --deep --strict "$TARGET_APP"
+  if [[ "$OUTPUT_REAL" != "$INSTALL_REAL" ]]; then
+    rm -rf "$TARGET_APP"
+    ditto "$BUILT_APP" "$TARGET_APP"
+    codesign --verify --deep --strict "$TARGET_APP"
+  fi
   echo "Installed app: $TARGET_APP"
 fi
