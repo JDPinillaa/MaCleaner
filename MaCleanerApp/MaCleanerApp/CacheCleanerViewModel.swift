@@ -272,8 +272,12 @@ final class CacheCleanerViewModel {
     }
 
     func confirmPendingTrash() async {
-        guard let confirmation = pendingTrashConfirmation,
-              let currentAnalysis = analysis,
+        guard let confirmation = pendingTrashConfirmation else { return }
+        await confirmTrash(confirmation)
+    }
+
+    func confirmTrash(_ confirmation: TrashConfirmation) async {
+        guard let currentAnalysis = analysis,
               !isTrashing else {
             return
         }

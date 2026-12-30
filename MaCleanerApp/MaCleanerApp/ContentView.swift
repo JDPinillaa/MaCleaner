@@ -43,12 +43,12 @@ struct ContentView: View {
                 set: { if !$0 { viewModel.pendingTrashConfirmation = nil } }
             ),
             presenting: viewModel.pendingTrashConfirmation
-        ) { _ in
+        ) { confirmation in
             Button("Cancel", role: .cancel) {
                 viewModel.pendingTrashConfirmation = nil
             }
             Button("Move to Trash", role: .destructive) {
-                Task { await viewModel.confirmPendingTrash() }
+                Task { await viewModel.confirmTrash(confirmation) }
             }
         } message: { confirmation in
             Text(confirmation.message)
@@ -212,6 +212,20 @@ struct ContentView: View {
                 ) {
                     viewModel.errorMessage = nil
                 }
+                Divider()
+            }
+
+            if viewModel.isTrashing {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Moving files to Trash…")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(.blue.opacity(0.08))
                 Divider()
             }
 
