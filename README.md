@@ -48,6 +48,22 @@ La aplicación de escritorio enlaza el paquete local `MaCleanerCore` y se ejecut
 
 Antes de mover cada archivo, `CacheTrasher` vuelve a validar con rutas frescas sin caché que se trate de un archivo regular sin enlaces simbólicos (ni en el archivo ni en sus carpetas ancestras), dentro de `~/Library/Caches`, fuera de `Homebrew` y no protegido por la ventana de recencia activa.
 
+## Empaquetado e instalación local
+
+Para generar el paquete `Release` (`dist/MaCleaner.app` y `dist/MaCleaner.dmg`) firmado en modo ad-hoc para tu propia Mac:
+
+```sh
+./scripts/package-app.sh
+```
+
+Para compilar e instalar `MaCleaner.app` directamente en `/Applications`:
+
+```sh
+./scripts/package-app.sh --install
+```
+
+También admite `--no-dmg` (omite la generación del `.dmg`), `--output-dir <ruta>` y `--install-dir <ruta>`. Ejecuta `./scripts/package-app.sh --help` para ver todas las opciones.
+
 ## Desarrollo
 
 Ejecuta `swift test` para correr la suite de pruebas de escaneo, análisis compartido, concurrencia, validaciones de seguridad de `CacheTrasher` y salida de la CLI sobre directorios temporales aislados.
