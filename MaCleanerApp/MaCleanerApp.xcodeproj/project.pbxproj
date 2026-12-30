@@ -19,7 +19,7 @@
 		A20000020000000000000001 /* CacheCleanerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CacheCleanerViewModel.swift; sourceTree = "<group>"; };
 		A20000030000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		A20000040000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		A20000050000000000000001 /* MaCleanerApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MaCleanerApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000050000000000000001 /* MaCleaner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MaCleaner.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -56,7 +56,7 @@
 		A40000030000000000000001 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A20000050000000000000001 /* MaCleanerApp.app */,
+				A20000050000000000000001 /* MaCleaner.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -80,8 +80,8 @@
 			packageProductDependencies = (
 				A70000010000000000000001 /* MaCleanerCore */,
 			);
-			productName = MaCleanerApp;
-			productReference = A20000050000000000000001 /* MaCleanerApp.app */;
+			productName = MaCleaner;
+			productReference = A20000050000000000000001 /* MaCleaner.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -208,7 +208,7 @@
 				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macleaner.app;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = MaCleaner;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 			};
 			name = Debug;
@@ -234,7 +234,7 @@
 				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macleaner.app;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = MaCleaner;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 			};
 			name = Release;
