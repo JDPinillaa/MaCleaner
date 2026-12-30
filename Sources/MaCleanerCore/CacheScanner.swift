@@ -1,16 +1,26 @@
 import Foundation
 
-public struct CacheFile {
+public struct CacheFile: Sendable, Equatable {
     public let url: URL
     public let byteCount: Int
+
+    public init(url: URL, byteCount: Int) {
+        self.url = url
+        self.byteCount = byteCount
+    }
 }
 
-public struct CacheScan {
+public struct CacheScan: Sendable, Equatable {
     public let files: [CacheFile]
     public let unreadable: [URL]
+
+    public init(files: [CacheFile], unreadable: [URL]) {
+        self.files = files
+        self.unreadable = unreadable
+    }
 }
 
-public struct CacheScanner {
+public struct CacheScanner: Sendable {
     public init() {}
 
     public func scan(in directory: URL) throws -> CacheScan {

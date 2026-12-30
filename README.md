@@ -1,6 +1,6 @@
 # MaCleaner
 
-MaCleaner is a macOS command-line tool that reports on files in your user cache directory. It does not delete, move, or modify them.
+MaCleaner is a macOS cache inspection and cleanup toolkit with a read-only command-line tool (`macleaner`) and a native SwiftUI desktop app (`MaCleanerApp`), both powered by `MaCleanerCore`. The CLI does not delete, move, or modify files; Trash actions are available interactively in the desktop app with explicit confirmation.
 
 ## Scan your caches
 
@@ -34,6 +34,12 @@ A candidate is a regular file found in the user cache directory, not a recommend
 
 Run `swift run macleaner scan --help` for command help.
 
+## macOS SwiftUI App
+
+Open `MaCleanerApp/MaCleanerApp.xcodeproj` in Xcode (macOS 26+ SDK, Swift 6) and run the `MaCleanerApp` scheme.
+
+The desktop app links the local `MaCleanerCore` Swift package and runs without App Sandbox so it can inspect and move user cache files under `~/Library/Caches` to macOS Trash. It lets you browse cache folders sorted by size with their file extensions, inspect individual files and activity dates, toggle recency protection (enabled by default for 30 days), and move either selected files or a folder's eligible candidate files to Trash after explicit confirmation. Before moving each file, `CacheTrasher` revalidates that it is a non-symlink regular file inside `~/Library/Caches`, outside `Homebrew`, and not protected by the active recency filter.
+
 ## Development
 
-Run `swift test` to test scans against temporary directories. `MaCleanerCore` handles filesystem scanning without depending on the CLI. `MaCleanerCLI` resolves the current user's cache directory and presents the scan results.
+Run `swift test` to test scanning, shared analysis, `CacheTrasher` safety checks, and CLI output against temporary directories. `MaCleanerCore` handles filesystem scanning, analysis, activity checks, and safe Trash operations without depending on the CLI or UI. `MaCleanerCLI` resolves the current user's cache directory and prints CLI reports. `MaCleanerApp` provides the native SwiftUI interface on top of `MaCleanerCore`.

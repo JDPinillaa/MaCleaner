@@ -30,12 +30,7 @@ struct Scan: ParsableCommand {
     }
 
     func run() throws {
-        let directory = try FileManager.default.url(
-            for: .cachesDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false
-        )
+        let directory = try CacheAnalyzer.defaultCachesDirectory()
         let runner = ScanRunner(
             directory: directory,
             details: details,
@@ -70,7 +65,10 @@ struct ScanRunner {
         writeOutput: @escaping (String) -> Void,
         writeWarning: @escaping (String) -> Void,
         scan: @escaping (URL) throws -> CacheScan = { directory in
-            try CacheScanner().scan(in: directory, excludingTopLevelDirectories: ["Homebrew"])
+            try CacheScanner().scan(
+                in: directory,
+                excludingTopLevelDirectories: CacheAnalyzer.defaultExcludedTopLevelDirectories
+            )
         }
     ) {
         self.directory = directory
@@ -83,43 +81,27 @@ struct ScanRunner {
     }
 
     func run() throws -> Int32 {
-        let cutoff = protectRecent.map { Date.now.addingTimeInterval(-Double($0) * 86_400) }
-        let result = try scan(directory)
-        var unreadable = result.unreadable
-        var entries = [(CacheFile, CacheActivity)]()
-        var protectedCount = 0
-        if details || cutoff != nil {
-            for file in result.files {
-                do {
-                    if let activity = try CacheActivity.readCandidate(
-                        at: file.url,
-                        protectingSince: cutoff,
-                        metadataReader: metadataReader
-                    ) {
-                        entries.append((file, activity))
-                    } else {
-                        protectedCount += 1
-                    }
-                } catch {
-                    unreadable.append(file.url)
-                }
-            }
-        }
-        unreadable = Array(Set(unreadable)).sorted {
-            $0.path(percentEncoded: false) < $1.path(percentEncoded: false)
-        }
+        let analyzer = CacheAnalyzer(
+            excludedTopLevelDirectories: CacheAnalyzer.defaultExcludedTopLevelDirectories,
+            metadataReader: metadataReader,
+            scan: { directory, _ in try scan(directory) }
+        )
+        let analysis = try analyzer.analyze(
+            in: directory,
+            includeActivity: details,
+            protectRecentDays: protectRecent
+        )
         if details {
-            printDetails(entries)
+            printDetails(analysis.candidates)
         } else {
-            let files = cutoff != nil ? entries.map { $0.0 } : result.files
-            printSummary(files, unreadableCount: unreadable.count)
+            printSummary(analysis)
         }
-        if cutoff != nil {
-            writeOutput("Protected by activity filter: \(protectedCount.formatted())")
+        if analysis.cutoffDate != nil {
+            writeOutput("Protected by activity filter: \(analysis.protectedCount.formatted())")
         }
-        if !unreadable.isEmpty {
+        if !analysis.unreadable.isEmpty {
             if details {
-                for url in unreadable {
+                for url in analysis.unreadable {
                     writeWarning("Warning: could not inspect \(String(reflecting: url.path(percentEncoded: false))).")
                 }
             } else {
@@ -130,56 +112,28 @@ struct ScanRunner {
         return 0
     }
 
-    private func printDetails(_ entries: [(CacheFile, CacheActivity)]) {
-        writeOutput("Cache candidates: \(entries.count)")
-        for (file, activity) in entries {
-            let path = String(reflecting: file.url.path(percentEncoded: false))
-            let access = activity.lastAccessedAt?.formatted(.iso8601) ?? "unknown"
-            let opened = activity.lastOpenedAt?.formatted(.iso8601) ?? "unknown"
-            writeOutput("\(file.byteCount) B\t\(path)\tLast access: \(access)\tLast opened: \(opened)")
+    private func printDetails(_ candidates: [CacheCandidate]) {
+        writeOutput("Cache candidates: \(candidates.count)")
+        for candidate in candidates {
+            let path = String(reflecting: candidate.file.url.path(percentEncoded: false))
+            let access = candidate.activity?.lastAccessedAt?.formatted(.iso8601) ?? "unknown"
+            let opened = candidate.activity?.lastOpenedAt?.formatted(.iso8601) ?? "unknown"
+            writeOutput("\(candidate.file.byteCount) B\t\(path)\tLast access: \(access)\tLast opened: \(opened)")
         }
     }
 
-    private func printSummary(_ files: [CacheFile], unreadableCount: Int) {
-        let cachePath = directory.path(percentEncoded: false)
-        let canonicalPath = (try? directory.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath
-        let prefixes = [canonicalPath ?? cachePath, cachePath].map { $0.hasSuffix("/") ? $0 : $0 + "/" }
-        var total: UInt128 = 0
-        var folderSizes: [String?: UInt128] = [:]
-        var folderExtensions: [String?: Set<String>] = [:]
+    private func printSummary(_ analysis: CacheAnalysis) {
+        writeOutput("Cache candidates: \(analysis.candidates.count.formatted())")
+        writeOutput("Total logical size: \(CacheAnalyzer.formatByteCount(analysis.totalBytes))")
+        writeOutput("Unreadable paths: \(analysis.unreadable.count.formatted())")
 
-        for file in files {
-            let bytes = UInt128(file.byteCount)
-            total += bytes
-            let path = file.url.path(percentEncoded: false)
-            guard let prefix = prefixes.first(where: { path.hasPrefix($0) }) else { continue }
-            let parts = path.dropFirst(prefix.count).split(separator: "/", maxSplits: 1)
-            let folder = parts.count > 1 ? String(parts[0]) : nil
-            folderSizes[folder, default: 0] += bytes
-            let pathExtension = file.url.pathExtension
-            let extensionLabel = pathExtension.isEmpty ? "(no extension)" : ".\(pathExtension.lowercased())"
-            folderExtensions[folder, default: []].insert(extensionLabel)
-        }
-
-        writeOutput("Cache candidates: \(files.count.formatted())")
-        writeOutput("Total logical size: \(formattedSize(total))")
-        writeOutput("Unreadable paths: \(unreadableCount.formatted())")
-
-        if !folderSizes.isEmpty {
+        if !analysis.folderGroups.isEmpty {
             writeOutput("Largest cache folders:")
-            let largest = folderSizes.sorted {
-                $0.value == $1.value ? ($0.key ?? "") < ($1.key ?? "") : $0.value > $1.value
-            }.prefix(5)
-            for (folder, bytes) in largest {
-                let label = folder.map { String(reflecting: $0) } ?? "(files directly in the cache directory)"
-                let extensions = (folderExtensions[folder] ?? []).sorted().joined(separator: ", ")
-                writeOutput("  \(label): \(formattedSize(bytes)); extensions: \(extensions)")
+            for group in analysis.folderGroups.prefix(5) {
+                let label = group.folderName.map { String(reflecting: $0) } ?? "(files directly in the cache directory)"
+                let extensions = group.extensions.joined(separator: ", ")
+                writeOutput("  \(label): \(CacheAnalyzer.formatByteCount(group.totalBytes)); extensions: \(extensions)")
             }
         }
-    }
-
-    private func formattedSize(_ bytes: UInt128) -> String {
-        guard bytes != 0 else { return "0 B" }
-        return ByteCountFormatter.string(from: Measurement(value: Double(bytes), unit: .bytes), countStyle: .file)
     }
 }
